@@ -16,6 +16,7 @@ Scrapes the Critics' Consensus text and rating data from a Rotten Tomatoes movie
 
 import json
 import re
+import ssl
 
 from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
@@ -34,6 +35,11 @@ HEADERS = {
     'Accept-Language': 'en-US,en;q=0.5',
     'Accept-Encoding': 'identity',
 }
+
+# RT sits behind Akamai, which rejects the TLS handshake of Python < 3.10 (legacy default
+# cipher list) with HTTP 403. Python 3.10+ default cipher string, used on every version.
+SSL_CIPHERS = ('@SECLEVEL=2:ECDH+AESGCM:ECDH+CHACHA20:ECDH+AES:DHE+AES:'
+               '!aNULL:!eNULL:!aDSS:!SHA1:!AESCCM')
 
 # Patterns to find Critics' Consensus on RT page
 CONSENSUS_PATTERNS = [
@@ -75,7 +81,10 @@ def get_rt_data(rt_url):
         req.add_header(k, v)
 
     try:
-        response = urlopen(req, timeout=15)
+        context = ssl.create_default_context()
+        context.set_ciphers(SSL_CIPHERS)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        response = urlopen(req, timeout=15, context=context)
         html = api_utils.read_response_body(response)
     except HTTPError as e:
         _log('HTTP error {}: {}'.format(e.code, rt_url), xbmc.LOGWARNING if xbmc else None)
@@ -168,7 +177,7 @@ def _parse_topcritics(scorecard):
     top = overlay.get('criticsTop') or {}
 
     score = None
-    score_raw = top.get('score')
+    score_raw = top.get('scorePercent')
     if score_raw is not None:
         try:
             val = int(str(score_raw).replace('%', '').strip())
@@ -194,7 +203,7 @@ def _parse_audience_score(html, scorecard=None):
         scorecard = _parse_media_scorecard_json(html)
     if scorecard:
         audience = scorecard.get('audienceScore') or {}
-        score = audience.get('score')
+        score = audience.get('scorePercent')
         if score is not None:
             try:
                 val = int(str(score).replace('%', '').strip())
@@ -202,27 +211,6 @@ def _parse_audience_score(html, scorecard=None):
                     return val
             except (ValueError, TypeError):
                 pass
-
-    m = re.search(
-        r'<rt-text\s+[^>]*slot="audienceScore"[^>]*>\s*(\d{1,3})\s*%?\s*</rt-text>',
-        html, re.IGNORECASE | re.DOTALL)
-    if m:
-        try:
-            score = int(m.group(1))
-            if 0 <= score <= 100:
-                return score
-        except (ValueError, TypeError):
-            pass
-
-    m = re.search(r'<score-board\b[^>]*\baudiencescore="(\d{1,3})"',
-                  html, re.IGNORECASE)
-    if m:
-        try:
-            score = int(m.group(1))
-            if 0 <= score <= 100:
-                return score
-        except (ValueError, TypeError):
-            pass
 
     return None
 
@@ -241,24 +229,6 @@ def _parse_audience_count(html, scorecard=None):
                     return int(digits)
                 except (ValueError, TypeError):
                     pass
-
-    m = re.search(
-        r'<rt-text\s+[^>]*slot="audienceCount"[^>]*>\s*([\d,]+)',
-        html, re.IGNORECASE | re.DOTALL)
-    if m:
-        try:
-            return int(m.group(1).replace(',', ''))
-        except (ValueError, TypeError):
-            pass
-
-    m = re.search(r'([\d,]+)\s*(?:Verified\s+)?Ratings\b', html, re.IGNORECASE)
-    if m:
-        try:
-            count = int(m.group(1).replace(',', ''))
-            if count >= 5:
-                return count
-        except (ValueError, TypeError):
-            pass
 
     return None
 
