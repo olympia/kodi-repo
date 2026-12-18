@@ -8,6 +8,7 @@ Custom Kodi addon repository. Home of the **Universal Movie Scraper** and **Conf
 |---|---|
 | Universal Movie Scraper | `metadata.universal.python` |
 | Confluence Olympia (Kodi 21 Omega) | `skin.confluence.olympia` |
+| CEC TV Power (Vero, Amlogic) | `script.cec.tvpower` |
 
 ## How to install in Kodi
 
