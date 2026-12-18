@@ -87,4 +87,16 @@
       <platform>all</platform>
     </extension>
   </addon>
+  <addon id="script.cec.tvpower" name="CEC TV Power" version="1.0.0" provider-name="Olympia">
+    <requires>
+      <import addon="xbmc.python" version="3.0.0"/>
+    </requires>
+    <extension point="xbmc.python.script" library="default.py"/>
+    <extension point="xbmc.addon.metadata">
+      <summary lang="en_GB">Turn the TV on or off over HDMI-CEC</summary>
+      <description lang="en_GB">Sends the HDMI-CEC Image View On or Standby message to the TV through /dev/aocec on Amlogic devices such as the Vero. Run it with the tv_on or tv_off argument, or without an argument to choose.</description>
+      <platform>linux</platform>
+      <license>GPL-2.0-or-later</license>
+    </extension>
+  </addon>
 </addons>
