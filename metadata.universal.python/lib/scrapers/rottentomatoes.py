@@ -20,8 +20,7 @@ import ssl
 
 from html import unescape
 from urllib.parse import quote
-from urllib.request import Request, urlopen
-from urllib.error import URLError, HTTPError
+from urllib.request import Request
 
 try:
     import xbmc
@@ -141,17 +140,14 @@ def _fetch_page(url):
         context = ssl.create_default_context()
         context.set_ciphers(SSL_CIPHERS)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
-        response = urlopen(req, timeout=15, context=context)
-        return api_utils.read_response_body(response), None
-    except HTTPError as e:
-        _log('HTTP error {}: {}'.format(e.code, url), xbmc.LOGWARNING if xbmc else None)
-        return None, e.code
-    except URLError as e:
-        _log('URL error: {}'.format(e.reason), xbmc.LOGWARNING if xbmc else None)
+    except (ssl.SSLError, ValueError) as e:
+        _log('Cannot set up TLS for RT: {}'.format(e), xbmc.LOGWARNING if xbmc else None)
         return None, None
-    except Exception as e:
-        _log('Error fetching RT page: {}'.format(e), xbmc.LOGWARNING if xbmc else None)
-        return None, None
+    # 15 s timeout, one retry after a failure that may pass; fetch() logs the failures
+    html, error = api_utils.fetch(req, timeout=15, context=context)
+    if error is not None:
+        return None, error.get('code')
+    return html, None
 
 
 def _normalize_title(title):

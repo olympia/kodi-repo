@@ -77,10 +77,17 @@ def get_details(uniqueids, api_key):
         'plot': 'short',
         'tomatoes': 'true',
     }
-    response = api_utils.load_info(OMDB_URL, params=params, default={})
+    response = api_utils.load_info(OMDB_URL, params=params)
 
-    if not response or response.get('Response') == 'False':
-        error = response.get('Error', 'Unknown error') if response else 'No response'
+    if 'error' in response:
+        return {'error': response['error']}
+    if response.get('Response') == 'False':
+        error = response.get('Error', 'Unknown error')
+        # OMDb answers 200 with Response False for a film it does not know: nothing there,
+        # which is no failure. Any other refusal (a bad key, the request limit) is one.
+        if error in ('Movie not found!', 'Incorrect IMDb ID.'):
+            _log('OMDb has no entry for {}: {}'.format(imdb_id, error))
+            return {}
         _log('OMDb error: {}'.format(error), xbmc.LOGWARNING if xbmc else None)
         return {'error': error}
 

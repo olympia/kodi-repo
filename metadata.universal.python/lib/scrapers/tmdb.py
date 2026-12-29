@@ -1,3 +1,4 @@
+import re
 from datetime import datetime, timedelta
 from . import tmdbapi
 
@@ -31,9 +32,14 @@ class TMDBMovieScraper(object):
 
     def search(self, title, year=None):
 
+        def named_as_asked(item):
+            return _same_title(item.get('title'), title) or _same_title(item.get('original_title'), title)
+
+        def released_in_year(item):
+            return bool(year) and (item.get('release_date') or '').startswith(year)
+
         def is_best(item):
-            return item['title'].lower() == title and (
-                not year or item.get('release_date', '').startswith(year))
+            return named_as_asked(item) and (not year or released_in_year(item))
 
         search_media_id = _parse_media_id(title)
         if search_media_id:
@@ -56,15 +62,19 @@ class TMDBMovieScraper(object):
             if response['total_pages'] > 1:
                 bests = [item for item in result if is_best(item) and item.get('popularity',0) > 5]
                 if not bests:
-                    response = tmdbapi.search_movie(query=title, year=year, language=self.language, page=2)
+                    response = tmdbapi.search_movie(query=title, year=year, language=self.search_language, page=2)
                     if not 'error' in response:
                         result += response['results']
         urls = self.urls
 
         if result:
-            # move all `is_best` results at the beginning of the list, sort them by popularity (if found):
-            bests_first = sorted([item for item in result if is_best(item)], key=lambda k: k.get('popularity',0), reverse=True)
-            result = bests_first + [item for item in result if item not in bests_first]
+            # A result named as asked comes first, then one first released in the year asked. TMDb
+            # matches the year against any of a movie's release dates, so its own order can put
+            # Part 1 (2010) before Part 2 (2011) for "Part 2" in 2011, and Kodi takes the first
+            # result. Among the best the most popular comes first; otherwise TMDb's order is kept.
+            result = sorted(result, key=lambda item: (
+                not named_as_asked(item), not released_in_year(item),
+                -(item.get('popularity') or 0) if is_best(item) else 0))
 
         for item in result:
             if item.get('poster_path'):
@@ -223,6 +233,21 @@ class TMDBMovieScraper(object):
         return {'info': info, 'ratings': ratings, 'uniqueids': uniqueids, 'cast': cast,
             'available_art': available_art, '_info': _info}
 
+_PUNCTUATION = re.compile(r'[^\w\s]')
+
+def _title_forms(text):
+    """A title's forms to compare: lower case, with punctuation dropped, and as spaces.
+
+    So "Harry Potter and the Deathly Hallows: Part 2" matches "... Hallows Part 2", "Spider-Man"
+    matches "spider man", and "M*A*S*H" matches "mash".
+    """
+    text = text.lower()
+    return {' '.join(_PUNCTUATION.sub('', text).split()),
+            ' '.join(_PUNCTUATION.sub(' ', text).split())}
+
+def _same_title(a, b):
+    return bool(a) and bool(b) and not _title_forms(a).isdisjoint(_title_forms(b))
+
 def _parse_media_id(title):
     if title.startswith('tt') and title[2:].isdigit():
         return {'type': 'imdb', 'id':title} # IMDB ID works alone because it is clear
@@ -315,21 +340,36 @@ def _build_image_list(imagelist, urlbases, languages=[]):
 def _get_date_numeric(datetime_):
     return (datetime_ - datetime(1970, 1, 1)).total_seconds()
 
+# TMDb's documented image base, used when its configuration cannot be read
+TMDB_IMAGE_BASE = 'https://image.tmdb.org/t/p/'
+
 def _load_base_urls(url_settings):
     urls = {}
     urls['original'] = url_settings.getSettingString('originalUrl')
     urls['preview'] = url_settings.getSettingString('previewUrl')
     last_updated = url_settings.getSettingString('lastUpdated')
-    if not urls['original'] or not urls['preview'] or not last_updated or \
-            float(last_updated) < _get_date_numeric(datetime.now() - timedelta(days=30)):
-        conf = tmdbapi.get_configuration()
-        if conf:
-            urls['original'] = conf['images']['secure_base_url'] + 'original'
-            urls['preview'] = conf['images']['secure_base_url'] + 'w780'
-            url_settings.setSetting('originalUrl', urls['original'])
-            url_settings.setSetting('previewUrl', urls['preview'])
-            url_settings.setSetting('lastUpdated', str(_get_date_numeric(datetime.now())))
-    return urls
+    try:
+        stale = float(last_updated) < _get_date_numeric(datetime.now() - timedelta(days=30))
+    except ValueError:
+        stale = True
+    if urls['original'] and urls['preview'] and not stale:
+        return urls
+    conf = tmdbapi.get_configuration()
+    base = None
+    if conf and 'error' not in conf:
+        base = (conf.get('images') or {}).get('secure_base_url')
+    if not base:
+        # The URLs stored, or TMDb's documented base. Nothing is saved, so a later call asks
+        # TMDb again.
+        if urls['original'] and urls['preview']:
+            return urls
+        return {'original': TMDB_IMAGE_BASE + 'original', 'preview': TMDB_IMAGE_BASE + 'w780'}
+    fetched = {'original': base + 'original', 'preview': base + 'w780'}
+    if fetched != urls:
+        url_settings.setSetting('originalUrl', fetched['original'])
+        url_settings.setSetting('previewUrl', fetched['preview'])
+    url_settings.setSetting('lastUpdated', str(_get_date_numeric(datetime.now())))
+    return fetched
 
 def _parse_trailer(trailers, fallback):
     if trailers.get('youtube'):

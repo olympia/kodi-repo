@@ -18,8 +18,11 @@
 """Functions to interact with various web site APIs."""
 
 import gzip
+import http.client
 import io
 import json
+import re
+import time
 import zlib
 
 try:
@@ -30,12 +33,17 @@ except ModuleNotFoundError:
 
 # from pprint import pformat
 from urllib.request import Request, urlopen
-from urllib.error import URLError
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 from typing import Text, Optional, Union, List, Dict, Any  # pylint: disable=unused-import
 InfoType = Dict[Text, Any]  # pylint: disable=invalid-name
 
 HEADERS = {}
+
+TIMEOUT = 15  # seconds, for connecting and for each read
+RETRY_PAUSE = 1.0  # seconds before the one retry
+MAX_RETRY_AFTER = 30  # the longest Retry-After honoured, in seconds
+_KEY_IN_URL = re.compile(r'(api_?key=)[^&]+', re.IGNORECASE)
 
 
 def set_headers(headers):
@@ -119,34 +127,88 @@ def load_info(url, params=None, default=None, resp_type = 'json'):
     :resp_type: what to return to the calling function
     :return: API response or default on error
     """
-    theerror = ''
     if params:
         url = url + '?' + urlencode(params)
     if xbmc:
-        xbmc.log('Calling URL "{}"'.format(url), xbmc.LOGDEBUG)
+        xbmc.log('Calling URL "{}"'.format(_mask_keys(url)), xbmc.LOGDEBUG)
         if HEADERS:
-            xbmc.log(str(HEADERS), xbmc.LOGDEBUG)
+            # Without the values of the key headers: api-key, client-key, trakt-api-key
+            xbmc.log(str({name: '...' if 'key' in name.lower() else value
+                          for name, value in HEADERS.items()}), xbmc.LOGDEBUG)
     # Request uncompressed content where supported; we still gunzip defensively
     # in case the server (e.g. CloudFront) ignores this and ships gzip anyway.
     request_headers = dict(HEADERS)
     if 'Accept-Encoding' not in request_headers and 'accept-encoding' not in request_headers:
         request_headers['Accept-Encoding'] = 'identity'
     req = Request(url, headers=request_headers)
+    resp, error = fetch(req, json.loads if resp_type.lower() == 'json' else None)
+    if error is None:
+        return resp
+    return default if default is not None else error
+
+
+def fetch(req, parse=None, timeout=None, context=None):
+    """Make a request, and try once more after a failure that may pass.
+
+    :param req: the urllib Request
+    :param parse: optional callable applied to the body, such as json.loads
+    :param timeout: seconds allowed for connecting and for each read (default TIMEOUT)
+    :param context: optional ssl.SSLContext for an HTTPS request
+    :return: (result, None), or (None, error dict) when the request failed. The error dict
+        has 'error', and 'code' when the server answered with an HTTP error status.
+    """
+    timeout = timeout or TIMEOUT
+    for attempt in (1, 2):
+        delay = RETRY_PAUSE
+        try:
+            with urlopen(req, timeout=timeout, context=context) as response:
+                body = read_response_body(response)
+            return (parse(body) if parse else body), None
+        except HTTPError as e:  # before OSError, of which it is a kind
+            error = {'error': 'remote site unable to fulfill the request\nError code: {}'.format(
+                e.code), 'code': e.code}
+            retry = e.code == 429 or 500 <= e.code <= 599
+            if e.code == 429:
+                delay = _retry_after(e.headers)
+            e.close()
+        except (OSError, http.client.HTTPException) as e:
+            # no connection, resets, timeouts, and a body cut short
+            error = {'error': 'failed to reach the remote site\nReason: {}'.format(
+                getattr(e, 'reason', None) or e)}
+            retry = True
+        except ValueError as e:
+            # a body that is not JSON, such as a proxy's error page
+            error = {'error': 'the remote site sent a reply that could not be read\nReason: {}'.format(e)}
+            retry = True
+        _log_failure(req.full_url, error['error'], attempt, retry)
+        if attempt == 1 and retry and not _stop_requested_during(delay):
+            continue
+        return None, error
+
+
+def _mask_keys(url):
+    """The URL with the values of api_key and apikey parameters hidden, for the log."""
+    return _KEY_IN_URL.sub(r'\1...', url)
+
+
+def _retry_after(headers):
+    """Seconds a 429 answer asks to wait, within limits."""
     try:
-        response = urlopen(req)
-    except URLError as e:
-        if hasattr(e, 'reason'):
-            theerror = {'error': 'failed to reach the remote site\nReason: {}'.format(e.reason)}
-        elif hasattr(e, 'code'):
-            theerror = {'error': 'remote site unable to fulfill the request\nError code: {}'.format(e.code)}
-        if default is not None:
-            return default
-        else:
-            return theerror
-    body = read_response_body(response)
-    if resp_type.lower() == 'json':
-        resp = json.loads(body)
-    else:
-        resp = body
-    # xbmc.log('the api response:\n{}'.format(pformat(resp)), xbmc.LOGDEBUG)
-    return resp
+        return min(MAX_RETRY_AFTER, max(RETRY_PAUSE, float(headers.get('Retry-After'))))
+    except (AttributeError, TypeError, ValueError):
+        return RETRY_PAUSE
+
+
+def _stop_requested_during(seconds):
+    """Wait, returning True early if Kodi asks the add-on to stop."""
+    if xbmc:
+        return xbmc.Monitor().waitForAbort(seconds)
+    time.sleep(seconds)
+    return False
+
+
+def _log_failure(url, reason, attempt, retry):
+    if xbmc:
+        xbmc.log('[metadata.universal.python] request failed{}: {} ({})'.format(
+            ', trying again' if attempt == 1 and retry else '',
+            _mask_keys(url), reason.replace('\n', ' ')), xbmc.LOGWARNING)

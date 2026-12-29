@@ -1,17 +1,19 @@
 import json
+import os
 import sys
 import xbmc
 import xbmcaddon
 import xbmcgui
 import xbmcplugin
+import xbmcvfs
+
+import imdbratings
 
 from lib.scrapers.tmdb import TMDBMovieScraper
 from lib.scrapers.fanarttv import get_details as get_fanarttv_artwork
-from lib.scrapers.imdbratings import get_details as get_imdb_details
 from lib.scrapers.imdb_graphql import get_details as get_imdb_graphql_details
 from lib.scrapers.imdb_graphql import get_genres as get_imdb_genres
-from lib.scrapers.imdb_dataset import needs_update as imdb_dataset_needs_update
-from lib.scrapers.imdb_dataset import update_database as imdb_dataset_update
+from lib.scrapers import get_imdb_id
 from lib.scrapers.traktratings import get_trakt_ratinginfo
 from lib.scrapers.omdbapi import get_details as get_omdb_details
 from lib.scrapers.rottentomatoes import get_rt_data
@@ -26,24 +28,34 @@ ID = ADDON_SETTINGS.getAddonInfo('id')
 def log(msg, level=xbmc.LOGDEBUG):
     xbmc.log(msg='[{addon}]: {msg}'.format(addon=ID, msg=msg), level=level)
 
-def _ensure_imdb_dataset(settings):
-    """Check if the IMDb dataset needs updating, and trigger a background update if so."""
-    max_age = settings.getSettingInt('imdb_dataset_update_days')
-    if max_age < 1:
-        max_age = 7
-    if imdb_dataset_needs_update(max_age):
-        log('IMDb ratings cache needs update, starting download...', xbmc.LOGINFO)
+# Files of the ratings store UMS kept itself before it used script.module.imdbratings
+_OLD_IMDB_FILES = ('imdb_ratings.db', 'imdb_ratings.db-wal', 'imdb_ratings.db-shm', 'imdb_cache.db')
+
+def _remove_old_imdb_databases():
+    profile = xbmcvfs.translatePath(ADDON_SETTINGS.getAddonInfo('profile'))
+    for name in _OLD_IMDB_FILES:
+        path = os.path.join(profile, name)
+        if os.path.exists(path):
+            try:
+                os.remove(path)
+                log('Removed {}'.format(path), xbmc.LOGINFO)
+            except OSError as e:
+                log('Cannot remove {}: {}'.format(path, e), xbmc.LOGWARNING)
+
+def _refresh_imdb_ratings():
+    """Let script.module.imdbratings update its store when due, with a progress bar while it
+    downloads. Another add-on may be updating it meanwhile; then the ratings stored are used."""
+    dialogs = []
+
+    def on_download():
         dialog = xbmcgui.DialogProgressBG()
-        dialog.create('Universal Movie Scraper', 'Caching IMDb ratings locally...')
-        try:
-            def progress_cb(pct, msg):
-                dialog.update(pct, 'Universal Movie Scraper', msg)
-            success = imdb_dataset_update(progress_callback=progress_cb)
-            if success:
-                log('IMDb dataset update completed successfully', xbmc.LOGINFO)
-            else:
-                log('IMDb dataset update failed', xbmc.LOGWARNING)
-        finally:
+        dialog.create('Universal Movie Scraper', 'Downloading IMDb ratings...')
+        dialogs.append(dialog)
+    try:
+        if imdbratings.refresh(on_download=on_download):
+            log('IMDb ratings updated', xbmc.LOGINFO)
+    finally:
+        for dialog in dialogs:
             dialog.close()
 
 def get_tmdb_scraper(settings):
@@ -153,7 +165,8 @@ def search_for_movie(title, year, handle, settings):
         xbmcplugin.addDirectoryItem(handle=handle, url=build_lookup_string(uniqueids),
             listitem=listitem, isFolder=True)
 
-_articles = [prefix + article for prefix in (', ', ' ') for article in ("the", "a", "an")]
+# Only the forms with a comma, as in "Matrix, The": a title such as "Plan A" keeps its last word
+_articles = [', ' + article for article in ("the", "a", "an")]
 def _strip_trailing_article(title):
     title = title.lower()
     for article in _articles:
@@ -195,8 +208,9 @@ def get_details(input_uniqueids, handle, settings, fail_silently=False):
 
     _default_rating = settings.getSettingString('mratingsource')
     _need_imdb_rating = (_default_rating == 'IMDb' or settings.getSettingBool('alsoimdb'))
+    _remove_old_imdb_databases()
     if _need_imdb_rating:
-        _ensure_imdb_dataset(settings)
+        _refresh_imdb_ratings()
 
     details = get_tmdb_scraper(settings).get_details(input_uniqueids)
     _imdb_fallback = False
@@ -240,9 +254,11 @@ def get_details(input_uniqueids, handle, settings, fail_silently=False):
     _default_rating = settings.getSettingString('mratingsource')
 
     if _default_rating == 'IMDb' or settings.getSettingBool('alsoimdb'):
-        imdbinfo = get_imdb_details(details['uniqueids'])
-        if imdbinfo:
-            details = combine_scraped_details_info_and_ratings(details, imdbinfo)
+        # None when IMDb has no rating, or no ratings are stored yet: the field stays empty
+        imdb_rating = imdbratings.get_rating(get_imdb_id(details['uniqueids']))
+        if imdb_rating:
+            details = combine_scraped_details_info_and_ratings(
+                details, {'ratings': {'imdb': {'rating': imdb_rating[0], 'votes': imdb_rating[1]}}})
 
     if _default_rating != 'themoviedb.org' and not settings.getSettingBool('alsotmdb'):
         details['ratings'].pop('themoviedb', None)

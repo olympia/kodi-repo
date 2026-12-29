@@ -634,16 +634,6 @@
 					<default>true</default>
 					<control type="toggle"/>
 				</setting>
-				<setting id="imdb_dataset_update_days" type="integer" label="30130" help="">
-					<level>1</level>
-					<default>7</default>
-					<constraints>
-						<minimum>1</minimum>
-						<step>1</step>
-						<maximum>30</maximum>
-					</constraints>
-					<control type="slider" format="integer"/>
-				</setting>
 			</group>
 			<group id="3">
 				<setting id="certsource" type="string" label="30032" help="">

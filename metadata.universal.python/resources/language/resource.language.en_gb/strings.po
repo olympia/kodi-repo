@@ -174,10 +174,6 @@ msgctxt "#30118"
 msgid "Also get Rotten Tomatoes (Top Critics) (requires OMDb key)"
 msgstr ""
 
-msgctxt "#30130"
-msgid "IMDb dataset update interval (days)"
-msgstr ""
-
 msgctxt "#30200"
 msgid "Credits"
 msgstr ""

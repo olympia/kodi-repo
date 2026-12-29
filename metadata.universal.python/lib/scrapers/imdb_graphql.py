@@ -25,8 +25,7 @@ This endpoint is used by IMDb's own website and is not blocked by their WAF.
 
 import json
 
-from urllib.request import Request, urlopen
-from urllib.error import URLError, HTTPError
+from urllib.request import Request
 
 try:
     import xbmc
@@ -213,20 +212,9 @@ def _graphql_request(query, variables, operation_name=None, extra_headers=None):
         headers.update(extra_headers)
     for k, v in headers.items():
         req.add_header(k, v)
-    try:
-        response = urlopen(req, timeout=15)
-        body = api_utils.read_response_body(response)
-        return json.loads(body)
-    except HTTPError as e:
-        _log('HTTP error {} from {}'.format(e.code, GRAPHQL_URL),
-             xbmc.LOGWARNING if xbmc else None)
-        return {'error': 'HTTP error {}'.format(e.code)}
-    except URLError as e:
-        _log('URL error: {}'.format(e.reason), xbmc.LOGWARNING if xbmc else None)
-        return {'error': 'URL error: {}'.format(e.reason)}
-    except Exception as e:
-        _log('Error: {}'.format(e), xbmc.LOGWARNING if xbmc else None)
-        return {'error': str(e)}
+    # 15 s timeout, one retry after a failure that may pass; fetch() logs the failures
+    result, error = api_utils.fetch(req, json.loads, timeout=15)
+    return error if error is not None else result
 
 
 def get_details(uniqueids, include_spoilers=False):

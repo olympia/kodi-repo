@@ -38,6 +38,9 @@ MOVIE_URL = 'https://api.trakt.tv/movies/{}'
 def get_trakt_ratinginfo(uniqueids):
     imdb_id = get_imdb_id(uniqueids)
     result = {}
+    if not imdb_id:
+        # Trakt is asked by IMDb ID: without one, do not ask for /movies/None
+        return result
     url = MOVIE_URL.format(imdb_id)
     params = {'extended': 'full'}
     api_utils.set_headers(dict(HEADERS))
