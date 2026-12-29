@@ -12,7 +12,7 @@ Custom Kodi addon repository. Home of the **Universal Movie Scraper** and **Conf
 
 ## How to install in Kodi
 
-1. Download the latest repo zip: [repository.olympia-1.1.0.zip](https://olympia.github.io/kodi-repo/repository.olympia/repository.olympia-1.1.0.zip)
+1. Download the latest repo zip: [repository.olympia-1.2.0.zip](https://olympia.github.io/kodi-repo/repository.olympia/repository.olympia-1.2.0.zip)
 2. In Kodi: **Settings → Add-ons → Install from zip file** → select the downloaded zip
 3. Then: **Install from repository → Olympia's Repository** → browse and install addons
 
@@ -49,13 +49,23 @@ kodi-repo/
 ├── addons.xml.md5                         ← generated: checksum
 ├── repository.olympia/
 │   ├── addon.xml
-│   └── repository.olympia-1.1.0.zip      ← generated
+│   └── repository.olympia-1.2.0.zip      ← generated
 ├── metadata.universal.python/
 │   ├── addon.xml                          ← your addon's descriptor
 │   ├── ... (addon source files)
 │   └── metadata.universal.python-x.y.z.zip  ← generated
 └── README.md
 ```
+
+## Universal Movie Scraper (Kodi 21 and later)
+
+From 0.3.0 the scraper takes IMDb ratings from `script.module.imdbratings`, which the official
+Kodi repository has for Kodi 21 and later only. The scraper is therefore published in
+`kodi21/addons.xml`, served when Kodi's repository API version is 21.0.0 or higher. Kodi 19
+and 20 get the frozen 0.2.2 from `legacy/addons.xml` (API version up to 20.9.999), built from
+`legacy/metadata.universal.python/addon.xml`; its zip stays in `metadata.universal.python/`.
+The general index no longer lists the scraper. Update Olympia's Repository to **1.2.0** to
+discover both channels.
 
 ## Confluence Olympia (Omega only)
 

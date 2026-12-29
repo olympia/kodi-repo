@@ -1,5 +1,5 @@
 <?xml version='1.0' encoding='utf-8'?>
-<addon id="repository.olympia" name="Olympia's Repository" version="1.1.0" provider-name="Olympia">
+<addon id="repository.olympia" name="Olympia's Repository" version="1.2.0" provider-name="Olympia">
   <requires>
     <import addon="xbmc.addon" version="12.0.0" />
   </requires>
@@ -12,6 +12,16 @@
     <dir minversion="21.0.0" maxversion="21.9.999">
       <info compressed="false">https://olympia.github.io/kodi-repo/omega/addons.xml</info>
       <checksum>https://olympia.github.io/kodi-repo/omega/addons.xml.md5</checksum>
+      <datadir zip="true">https://olympia.github.io/kodi-repo</datadir>
+    </dir>
+    <dir minversion="21.0.0">
+      <info compressed="false">https://olympia.github.io/kodi-repo/kodi21/addons.xml</info>
+      <checksum>https://olympia.github.io/kodi-repo/kodi21/addons.xml.md5</checksum>
+      <datadir zip="true">https://olympia.github.io/kodi-repo</datadir>
+    </dir>
+    <dir maxversion="20.9.999">
+      <info compressed="false">https://olympia.github.io/kodi-repo/legacy/addons.xml</info>
+      <checksum>https://olympia.github.io/kodi-repo/legacy/addons.xml.md5</checksum>
       <datadir zip="true">https://olympia.github.io/kodi-repo</datadir>
     </dir>
   </extension>

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Build the general repository and the Kodi 21 Omega skin channel."""
+"""Build the general repository, the Kodi 21 Omega skin channel, the Kodi 21+ channel and the
+frozen channel for Kodi 19 and 20."""
 import hashlib
 from pathlib import Path
 import re
@@ -8,6 +9,10 @@ import zipfile
 
 REPO_ROOT = Path(__file__).resolve().parent
 OMEGA_ADDONS = frozenset({'skin.confluence.olympia'})
+# Addons that need Kodi 21 or later. Their last release for Kodi 19 and 20 is kept, frozen, as
+# legacy/<addon id>/addon.xml; its zip stays in the addon's own folder.
+KODI21_ADDONS = frozenset({'metadata.universal.python'})
+LEGACY_DIR = REPO_ROOT / 'legacy'
 EXCLUDED_DIRS = {'.git', '.github', '__pycache__'}
 
 
@@ -15,11 +20,15 @@ def get_addon_dirs():
     return sorted(p.name for p in REPO_ROOT.iterdir() if p.is_dir() and (p / 'addon.xml').is_file())
 
 
-def generate_index(addons, directory):
+def addon_xml(name):
+    return REPO_ROOT / name / 'addon.xml'
+
+
+def generate_index(addon_xmls, directory):
     directory.mkdir(parents=True, exist_ok=True)
     parts = ['<?xml version="1.0" encoding="UTF-8"?>\n<addons>']
-    for name in addons:
-        text = (REPO_ROOT / name / 'addon.xml').read_text(encoding='utf-8').strip()
+    for path in addon_xmls:
+        text = path.read_text(encoding='utf-8').strip()
         ET.fromstring(text)
         text = re.sub(r'<\?xml[^?]*\?>', '', text).strip()
         parts.append('  ' + '\n  '.join(text.splitlines()))
@@ -28,7 +37,7 @@ def generate_index(addons, directory):
     ET.fromstring(data)
     (directory / 'addons.xml').write_bytes(data)
     (directory / 'addons.xml.md5').write_text(hashlib.md5(data).hexdigest(), encoding='ascii')
-    print(f'Index: {directory.relative_to(REPO_ROOT) or "."} ({len(addons)} addons)')
+    print(f'Index: {directory.relative_to(REPO_ROOT) or "."} ({len(addon_xmls)} addons)')
 
 
 def package_addon(name):
@@ -65,8 +74,11 @@ def main():
     addons = get_addon_dirs()
     if not addons:
         raise SystemExit('No addon sources found')
-    generate_index([name for name in addons if name not in OMEGA_ADDONS], REPO_ROOT)
-    generate_index([name for name in addons if name in OMEGA_ADDONS], REPO_ROOT / 'omega')
+    generate_index([addon_xml(name) for name in addons
+                    if name not in OMEGA_ADDONS and name not in KODI21_ADDONS], REPO_ROOT)
+    generate_index([addon_xml(name) for name in addons if name in OMEGA_ADDONS], REPO_ROOT / 'omega')
+    generate_index([addon_xml(name) for name in addons if name in KODI21_ADDONS], REPO_ROOT / 'kodi21')
+    generate_index(sorted(LEGACY_DIR.glob('*/addon.xml')), LEGACY_DIR)
     for name in addons:
         package_addon(name)
 
