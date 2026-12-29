@@ -108,6 +108,14 @@ def get_details(uniqueids, api_key):
     if rt_url and rt_url != 'N/A':
         info['rt_url'] = rt_url
 
+    # Title and year, to find the RT page when tomatoURL is missing or stale
+    title = response.get('Title', '')
+    if title and title != 'N/A':
+        info['title'] = title
+    year = response.get('Year', '')
+    if year and year != 'N/A':
+        info['year'] = year
+
     if info:
         result['info'] = info
 

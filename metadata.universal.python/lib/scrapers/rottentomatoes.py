@@ -18,6 +18,8 @@ import json
 import re
 import ssl
 
+from html import unescape
+from urllib.parse import quote
 from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
 
@@ -41,6 +43,8 @@ HEADERS = {
 SSL_CIPHERS = ('@SECLEVEL=2:ECDH+AESGCM:ECDH+CHACHA20:ECDH+AES:DHE+AES:'
                '!aNULL:!eNULL:!aDSS:!SHA1:!AESCCM')
 
+RT_SEARCH_URL = 'https://www.rottentomatoes.com/search?search={}'
+
 # Patterns to find Critics' Consensus on RT page
 CONSENSUS_PATTERNS = [
     re.compile(r'id="critics-consensus"[^>]*>.*?<p>(.*?)</p>', re.DOTALL),
@@ -61,8 +65,11 @@ def _log(msg, level=None):
         xbmc.log('[metadata.universal.python] RT: {}'.format(msg), level)
 
 
-def get_rt_data(rt_url):
+def get_rt_data(rt_url, title='', year=''):
     """Fetch Critics' Consensus and all RT score variants from a Rotten Tomatoes movie page.
+
+    rt_url is OMDb's tomatoURL. title and year (OMDb) are used to search RT when rt_url
+    is missing, returns 404, or points to a page of another movie.
 
     Returns dict with keys:
         consensus, tomatometer, reviewcount,
@@ -72,29 +79,26 @@ def get_rt_data(rt_url):
     result = {'consensus': '', 'tomatometer': None, 'reviewcount': None,
               'topcriticsscore': None, 'topcriticscount': None,
               'audiencescore': None, 'audiencecount': None}
-    if not rt_url:
-        return result
 
-    _log('Fetching data from {}'.format(rt_url))
-    req = Request(rt_url)
-    for k, v in HEADERS.items():
-        req.add_header(k, v)
+    html = None
+    if rt_url:
+        html, status = _fetch_page(rt_url)
+        if html is None and status != 404:
+            return result
+        if html is not None and not _page_matches(html, title, year):
+            _log('RT page {} is not "{}" ({}), searching RT'.format(rt_url, title, year),
+                 xbmc.LOGINFO if xbmc else None)
+            html = None
 
-    try:
-        context = ssl.create_default_context()
-        context.set_ciphers(SSL_CIPHERS)
-        context.minimum_version = ssl.TLSVersion.TLSv1_2
-        response = urlopen(req, timeout=15, context=context)
-        html = api_utils.read_response_body(response)
-    except HTTPError as e:
-        _log('HTTP error {}: {}'.format(e.code, rt_url), xbmc.LOGWARNING if xbmc else None)
-        return result
-    except URLError as e:
-        _log('URL error: {}'.format(e.reason), xbmc.LOGWARNING if xbmc else None)
-        return result
-    except Exception as e:
-        _log('Error fetching RT page: {}'.format(e), xbmc.LOGWARNING if xbmc else None)
-        return result
+    if html is None:
+        if not title or not year:
+            return result
+        found_url = _search_rt_url(title, year)
+        if not found_url:
+            return result
+        html, _ = _fetch_page(found_url)
+        if html is None:
+            return result
 
     tomatometer, reviewcount = _parse_jsonld_ratings(html)
     result['tomatometer'] = tomatometer
@@ -123,6 +127,114 @@ def get_rt_data(rt_url):
     result['consensus'] = consensus
 
     return result
+
+
+def _fetch_page(url):
+    """Fetch an RT page. Returns (html, None) on success, (None, http_status) on an
+    HTTP error, (None, None) on any other error."""
+    _log('Fetching data from {}'.format(url))
+    req = Request(url)
+    for k, v in HEADERS.items():
+        req.add_header(k, v)
+
+    try:
+        context = ssl.create_default_context()
+        context.set_ciphers(SSL_CIPHERS)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        response = urlopen(req, timeout=15, context=context)
+        return api_utils.read_response_body(response), None
+    except HTTPError as e:
+        _log('HTTP error {}: {}'.format(e.code, url), xbmc.LOGWARNING if xbmc else None)
+        return None, e.code
+    except URLError as e:
+        _log('URL error: {}'.format(e.reason), xbmc.LOGWARNING if xbmc else None)
+        return None, None
+    except Exception as e:
+        _log('Error fetching RT page: {}'.format(e), xbmc.LOGWARNING if xbmc else None)
+        return None, None
+
+
+def _normalize_title(title):
+    """Lowercase, without a trailing "(YYYY)" and without punctuation and spaces."""
+    title = re.sub(r'\s*\(\d{4}\)\s*$', '', unescape(title).strip())
+    return re.sub(r'[\W_]+', '', title.lower())
+
+
+def _parse_year(value):
+    m = re.match(r'\s*(\d{4})', str(value or ''))
+    return int(m.group(1)) if m else None
+
+
+def _page_matches(html, title, year):
+    """Check the JSON-LD name and dateCreated of an RT page against title and year
+    (year +/- 1). Returns True when either side is missing and cannot be checked."""
+    want_year = _parse_year(year)
+    if not title or want_year is None:
+        return True
+    name, created = _parse_jsonld_identity(html)
+    page_year = _parse_year(created)
+    if not name or page_year is None:
+        return True
+    return (_normalize_title(name) == _normalize_title(title) and
+            abs(page_year - want_year) <= 1)
+
+
+def _parse_jsonld_identity(html):
+    """Extract the movie name and dateCreated from the JSON-LD of an RT page."""
+    ld_matches = re.findall(
+        r'<script\s+type="application/ld\+json"[^>]*>(.*?)</script>',
+        html, re.DOTALL)
+    for ld_text in ld_matches:
+        try:
+            data = json.loads(ld_text)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if isinstance(data, dict) and data.get('name'):
+            return str(data['name']), data.get('dateCreated')
+    return None, None
+
+
+def _search_rt_url(title, year):
+    """Find the RT movie page by title and year on the RT search page.
+    Exact title match is required; exact year is preferred, then year +/- 1."""
+    want_year = _parse_year(year)
+    if want_year is None:
+        return ''
+    html, _ = _fetch_page(RT_SEARCH_URL.format(quote(title)))
+    if html is None:
+        return ''
+
+    section = re.search(
+        r'<search-page-result\b[^>]*\btype="movie"[^>]*>(.*?)</search-page-result>',
+        html, re.DOTALL)
+    want_title = _normalize_title(title)
+    near_match = ''
+    if section:
+        for attrs, body in re.findall(
+                r'<search-page-media-row\b([^>]*)>(.*?)</search-page-media-row>',
+                section.group(1), re.DOTALL):
+            url_m = re.search(r'href="(https://www\.rottentomatoes\.com/m/[^"]+)"', body)
+            name_m = re.search(r'data-qa="info-name"[^>]*>\s*([^<]+)', body)
+            year_m = re.search(r'\brelease-year="(\d{4})"', attrs)
+            if not (url_m and name_m and year_m):
+                continue
+            if _normalize_title(name_m.group(1)) != want_title:
+                continue
+            row_year = int(year_m.group(1))
+            if row_year == want_year:
+                _log('Found RT page by search: {}'.format(url_m.group(1)),
+                     xbmc.LOGINFO if xbmc else None)
+                return url_m.group(1)
+            if not near_match and abs(row_year - want_year) == 1:
+                near_match = url_m.group(1)
+
+    if near_match:
+        _log('Found RT page by search (year +/- 1): {}'.format(near_match),
+             xbmc.LOGINFO if xbmc else None)
+        return near_match
+    _log('No RT search result matches "{}" ({})'.format(title, year),
+         xbmc.LOGWARNING if xbmc else None)
+    return ''
 
 
 def _find_consensus(html):

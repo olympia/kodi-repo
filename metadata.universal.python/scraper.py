@@ -284,12 +284,17 @@ def get_details(input_uniqueids, handle, settings, fail_silently=False):
     _rt_data = None
     if _need_rt_page:
         rt_url = ''
+        rt_title = ''
+        rt_year = ''
         if _omdb_result and 'error' not in _omdb_result:
             omdb_info = _omdb_result.get('info', {})
             rt_url = omdb_info.get('rt_url', '')
-        if rt_url:
-            log('Scraping RT page: {}'.format(rt_url), xbmc.LOGINFO)
-            _rt_data = get_rt_data(rt_url)
+            rt_title = omdb_info.get('title', '')
+            rt_year = omdb_info.get('year', '')
+        if rt_url or (rt_title and rt_year):
+            log('Scraping RT page: {}'.format(rt_url or 'no tomatoURL from OMDb, searching RT'),
+                xbmc.LOGINFO)
+            _rt_data = get_rt_data(rt_url, rt_title, rt_year)
 
             if _need_rt and _rt_data and _rt_data.get('tomatometer') is not None:
                 if 'rottentomatoes' not in details['ratings']:
