@@ -228,7 +228,11 @@ class TMDBMovieScraper(object):
         available_art = _parse_artwork(movie, collection, self.urls, self.artwork_language)
 
         _info = {'set_tmdbid': movie['belongs_to_collection'].get('id')
-            if self.fetch_sets and movie['belongs_to_collection'] else None}
+            if self.fetch_sets and movie['belongs_to_collection'] else None,
+            # for the Rotten Tomatoes search
+            'title_en': movie_fallback.get('title') or movie['title'],
+            'original_title': movie.get('original_title', ''),
+            'year': movie.get('release_date', '')}
 
         return {'info': info, 'ratings': ratings, 'uniqueids': uniqueids, 'cast': cast,
             'available_art': available_art, '_info': _info}

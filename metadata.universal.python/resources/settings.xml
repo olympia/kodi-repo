@@ -265,22 +265,11 @@
 					<constraints>
 						<options>
 							<option label="IMDb">IMDb</option>
-							<option label="RT Critics&apos; Consensus (requires OMDb key)">RottenTomatoes</option>
+							<option label="RT Critics&apos; Consensus">RottenTomatoes</option>
 							<option label="None">None</option>
 						</options>
 					</constraints>
 					<control type="spinner" format="string"/>
-				</setting>
-				<setting id="omdbapikey_outline" parent="outlinesource" type="string" label="30116" help="">
-					<level>0</level>
-					<default/>
-					<constraints><allowempty>true</allowempty></constraints>
-					<dependencies>
-						<dependency type="visible">
-							<condition operator="is" setting="outlinesource">RottenTomatoes</condition>
-						</dependency>
-					</dependencies>
-					<control type="edit" format="string"><heading>30116</heading></control>
 				</setting>
 			</group>
 		</category>
@@ -576,26 +565,6 @@
 						</dependency>
 					</dependencies>
 					<control type="toggle"/>
-				</setting>
-				<setting id="omdbapikey" type="string" label="30116" help="">
-					<level>0</level>
-					<default/>
-					<constraints><allowempty>true</allowempty></constraints>
-					<dependencies>
-						<dependency type="visible">
-							<or>
-								<condition operator="is" setting="mratingsource">Rotten Tomatoes</condition>
-								<condition operator="is" setting="mratingsource">Top Critics</condition>
-								<condition operator="is" setting="mratingsource">Popcornmeter</condition>
-								<condition operator="is" setting="mratingsource">MetaCritic</condition>
-								<condition operator="is" setting="alsorotten">true</condition>
-								<condition operator="is" setting="alsotopcritics">true</condition>
-								<condition operator="is" setting="alsopopcornmeter">true</condition>
-								<condition operator="is" setting="alsometa">true</condition>
-							</or>
-						</dependency>
-					</dependencies>
-					<control type="edit" format="string"><heading>30116</heading></control>
 				</setting>
 				<setting id="alsoimdb" parent="mratingsource" type="boolean" label="30111" help="">
 					<level>0</level>

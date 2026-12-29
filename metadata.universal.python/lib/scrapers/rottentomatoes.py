@@ -17,6 +17,7 @@ Scrapes the Critics' Consensus text and rating data from a Rotten Tomatoes movie
 import json
 import re
 import ssl
+import unicodedata
 
 from html import unescape
 from urllib.parse import quote
@@ -43,6 +44,8 @@ SSL_CIPHERS = ('@SECLEVEL=2:ECDH+AESGCM:ECDH+CHACHA20:ECDH+AES:DHE+AES:'
                '!aNULL:!eNULL:!aDSS:!SHA1:!AESCCM')
 
 RT_SEARCH_URL = 'https://www.rottentomatoes.com/search?search={}'
+# Cast members a search result named otherwise must share with the movie
+MIN_CAST_OVERLAP = 2
 
 # Patterns to find Critics' Consensus on RT page
 CONSENSUS_PATTERNS = [
@@ -64,11 +67,13 @@ def _log(msg, level=None):
         xbmc.log('[metadata.universal.python] RT: {}'.format(msg), level)
 
 
-def get_rt_data(rt_url, title='', year=''):
-    """Fetch Critics' Consensus and all RT score variants from a Rotten Tomatoes movie page.
+def get_rt_data(title, original_title, year, directors, cast):
+    """Find a movie's Rotten Tomatoes page by search, and read the Critics' Consensus and all
+    RT score variants from it.
 
-    rt_url is OMDb's tomatoURL. title and year (OMDb) are used to search RT when rt_url
-    is missing, returns 404, or points to a page of another movie.
+    title is the English title, original_title the original one (searched when the English
+    title finds nothing), year the release date or year. cast (actor names) decides between
+    search results; directors must share a name with the page's directors when both are known.
 
     Returns dict with keys:
         consensus, tomatometer, reviewcount,
@@ -79,25 +84,20 @@ def get_rt_data(rt_url, title='', year=''):
               'topcriticsscore': None, 'topcriticscount': None,
               'audiencescore': None, 'audiencecount': None}
 
-    html = None
-    if rt_url:
-        html, status = _fetch_page(rt_url)
-        if html is None and status != 404:
-            return result
-        if html is not None and not _page_matches(html, title, year):
-            _log('RT page {} is not "{}" ({}), searching RT'.format(rt_url, title, year),
-                 xbmc.LOGINFO if xbmc else None)
-            html = None
-
+    want_year = _parse_year(year)
+    if not title or want_year is None:
+        _log('No title or year to search RT with', xbmc.LOGWARNING if xbmc else None)
+        return result
+    rt_url = _search_rt_url(title, original_title, want_year, cast)
+    if not rt_url:
+        return result
+    html = _fetch_page(rt_url)
     if html is None:
-        if not title or not year:
-            return result
-        found_url = _search_rt_url(title, year)
-        if not found_url:
-            return result
-        html, _ = _fetch_page(found_url)
-        if html is None:
-            return result
+        return result
+    if not _directors_match(html, directors):
+        _log('RT page {} lists other directors than {}, not used'.format(
+            rt_url, ', '.join(directors)), xbmc.LOGWARNING if xbmc else None)
+        return result
 
     tomatometer, reviewcount = _parse_jsonld_ratings(html)
     result['tomatometer'] = tomatometer
@@ -129,8 +129,7 @@ def get_rt_data(rt_url, title='', year=''):
 
 
 def _fetch_page(url):
-    """Fetch an RT page. Returns (html, None) on success, (None, http_status) on an
-    HTTP error, (None, None) on any other error."""
+    """Fetch an RT page: its HTML, or None on any error (fetch() logs it)."""
     _log('Fetching data from {}'.format(url))
     req = Request(url)
     for k, v in HEADERS.items():
@@ -142,18 +141,22 @@ def _fetch_page(url):
         context.minimum_version = ssl.TLSVersion.TLSv1_2
     except (ssl.SSLError, ValueError) as e:
         _log('Cannot set up TLS for RT: {}'.format(e), xbmc.LOGWARNING if xbmc else None)
-        return None, None
+        return None
     # 15 s timeout, one retry after a failure that may pass; fetch() logs the failures
     html, error = api_utils.fetch(req, timeout=15, context=context)
-    if error is not None:
-        return None, error.get('code')
-    return html, None
+    return html if error is None else None
+
+
+def _normalize(text):
+    """Lowercase, without accents, punctuation and spaces, for comparing titles and names."""
+    text = unicodedata.normalize('NFKD', unescape(text or ''))
+    text = ''.join(c for c in text if not unicodedata.combining(c))
+    return re.sub(r'[\W_]+', '', text.casefold())
 
 
 def _normalize_title(title):
-    """Lowercase, without a trailing "(YYYY)" and without punctuation and spaces."""
-    title = re.sub(r'\s*\(\d{4}\)\s*$', '', unescape(title).strip())
-    return re.sub(r'[\W_]+', '', title.lower())
+    """_normalize() of a title without a trailing "(YYYY)", which RT adds to some names."""
+    return _normalize(re.sub(r'\s*\(\d{4}\)\s*$', '', unescape(title or '').strip()))
 
 
 def _parse_year(value):
@@ -161,22 +164,16 @@ def _parse_year(value):
     return int(m.group(1)) if m else None
 
 
-def _page_matches(html, title, year):
-    """Check the JSON-LD name and dateCreated of an RT page against title and year
-    (year +/- 1). Returns True when either side is missing and cannot be checked."""
-    want_year = _parse_year(year)
-    if not title or want_year is None:
-        return True
-    name, created = _parse_jsonld_identity(html)
-    page_year = _parse_year(created)
-    if not name or page_year is None:
-        return True
-    return (_normalize_title(name) == _normalize_title(title) and
-            abs(page_year - want_year) <= 1)
+def _directors_match(html, directors):
+    """True when the page's JSON-LD directors and directors share a name, or when either list
+    is empty and there is nothing to compare."""
+    page = {_normalize(name) for name in _parse_jsonld_directors(html)} - {''}
+    wanted = {_normalize(name) for name in directors or []} - {''}
+    return not page or not wanted or bool(page & wanted)
 
 
-def _parse_jsonld_identity(html):
-    """Extract the movie name and dateCreated from the JSON-LD of an RT page."""
+def _parse_jsonld_directors(html):
+    """The director names in the JSON-LD of an RT page."""
     ld_matches = re.findall(
         r'<script\s+type="application/ld\+json"[^>]*>(.*?)</script>',
         html, re.DOTALL)
@@ -186,50 +183,70 @@ def _parse_jsonld_identity(html):
         except (json.JSONDecodeError, ValueError):
             continue
         if isinstance(data, dict) and data.get('name'):
-            return str(data['name']), data.get('dateCreated')
-    return None, None
+            people = data.get('director') or []
+            if isinstance(people, dict):
+                people = [people]
+            return [person.get('name', '') for person in people if isinstance(person, dict)]
+    return []
 
 
-def _search_rt_url(title, year):
-    """Find the RT movie page by title and year on the RT search page.
-    Exact title match is required; exact year is preferred, then year +/- 1."""
-    want_year = _parse_year(year)
-    if want_year is None:
-        return ''
-    html, _ = _fetch_page(RT_SEARCH_URL.format(quote(title)))
+def _search_rt_url(title, original_title, year, cast):
+    """Find the RT movie page by search: with the English title first, then the original one."""
+    url = _search_once(title, year, cast)
+    if not url and original_title and _normalize_title(original_title) != _normalize_title(title):
+        url = _search_once(original_title, year, cast)
+    if not url:
+        _log('No RT search result matches "{}" ({})'.format(title, year),
+             xbmc.LOGWARNING if xbmc else None)
+    return url
+
+
+def _search_once(query, year, cast):
+    """One RT search, movie results only, within a year of the movie.
+
+    A result named as the query wins; among several, the one with the most cast members in
+    common, and none when they share no cast member. Without such a result, one that shares at
+    least MIN_CAST_OVERLAP cast members: RT names some movies by their US title, such as
+    "Harry Potter and the Sorcerer's Stone".
+    """
+    html = _fetch_page(RT_SEARCH_URL.format(quote(query)))
     if html is None:
         return ''
-
     section = re.search(
         r'<search-page-result\b[^>]*\btype="movie"[^>]*>(.*?)</search-page-result>',
         html, re.DOTALL)
-    want_title = _normalize_title(title)
-    near_match = ''
-    if section:
-        for attrs, body in re.findall(
-                r'<search-page-media-row\b([^>]*)>(.*?)</search-page-media-row>',
-                section.group(1), re.DOTALL):
-            url_m = re.search(r'href="(https://www\.rottentomatoes\.com/m/[^"]+)"', body)
-            name_m = re.search(r'data-qa="info-name"[^>]*>\s*([^<]+)', body)
-            year_m = re.search(r'\brelease-year="(\d{4})"', attrs)
-            if not (url_m and name_m and year_m):
-                continue
-            if _normalize_title(name_m.group(1)) != want_title:
-                continue
-            row_year = int(year_m.group(1))
-            if row_year == want_year:
-                _log('Found RT page by search: {}'.format(url_m.group(1)),
-                     xbmc.LOGINFO if xbmc else None)
-                return url_m.group(1)
-            if not near_match and abs(row_year - want_year) == 1:
-                near_match = url_m.group(1)
+    if not section:
+        return ''
+    want_title = _normalize_title(query)
+    want_cast = {_normalize(name) for name in cast or []} - {''}
+    named, others = [], []
+    for attrs, body in re.findall(
+            r'<search-page-media-row\b([^>]*)>(.*?)</search-page-media-row>',
+            section.group(1), re.DOTALL):
+        url_m = re.search(r'href="(https://www\.rottentomatoes\.com/m/[^"]+)"', body)
+        name_m = re.search(r'data-qa="info-name"[^>]*>\s*([^<]+)', body)
+        year_m = re.search(r'\brelease-year="(\d{4})"', attrs)
+        if not (url_m and name_m and year_m) or abs(int(year_m.group(1)) - year) > 1:
+            continue
+        cast_m = re.search(r'\bcast="([^"]*)"', attrs)
+        row_cast = {_normalize(name) for name in unescape(cast_m.group(1)).split(',')} \
+            if cast_m else set()
+        entry = (len(want_cast & row_cast), int(year_m.group(1)) == year, url_m.group(1))
+        (named if _normalize_title(name_m.group(1)) == want_title else others).append(entry)
 
-    if near_match:
-        _log('Found RT page by search (year +/- 1): {}'.format(near_match),
-             xbmc.LOGINFO if xbmc else None)
-        return near_match
-    _log('No RT search result matches "{}" ({})'.format(title, year),
-         xbmc.LOGWARNING if xbmc else None)
+    if named:
+        named.sort(reverse=True)
+        if len(named) == 1 or named[0][0]:
+            _log('Found RT page by search: {}'.format(named[0][2]), xbmc.LOGINFO if xbmc else None)
+            return named[0][2]
+        _log('{} RT results named "{}" ({}) share no cast member with the movie, none used'.format(
+            len(named), query, year), xbmc.LOGWARNING if xbmc else None)
+        return ''
+    others = [entry for entry in others if entry[0] >= MIN_CAST_OVERLAP]
+    if others:
+        others.sort(reverse=True)
+        _log('Found RT page by year and cast: {}'.format(others[0][2]), xbmc.LOGINFO if xbmc else None)
+        return others[0][2]
     return ''
 
 

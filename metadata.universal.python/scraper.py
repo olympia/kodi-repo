@@ -15,7 +15,6 @@ from lib.scrapers.imdb_graphql import get_details as get_imdb_graphql_details
 from lib.scrapers.imdb_graphql import get_genres as get_imdb_genres
 from lib.scrapers import get_imdb_id
 from lib.scrapers.traktratings import get_trakt_ratinginfo
-from lib.scrapers.omdbapi import get_details as get_omdb_details
 from lib.scrapers.rottentomatoes import get_rt_data
 from scraper_datahelper import combine_scraped_details_info_and_ratings, \
     combine_scraped_details_available_artwork, find_uniqueids_in_text, get_params
@@ -122,6 +121,8 @@ def _build_imdb_fallback_details(imdb_id, include_spoilers=False):
     ratings = {}
     if imdb_gql.get('ratings', {}).get('imdb'):
         ratings['imdb'] = imdb_gql['ratings']['imdb']
+    if imdb_gql.get('ratings', {}).get('metacritic'):
+        ratings['metacritic'] = imdb_gql['ratings']['metacritic']
 
     available_art = {}
     poster_url = gql_info.get('poster_url')
@@ -134,7 +135,9 @@ def _build_imdb_fallback_details(imdb_id, include_spoilers=False):
         'uniqueids': {'imdb': imdb_id},
         'cast': imdb_gql.get('cast', []),
         'available_art': available_art,
-        '_info': {'set_tmdbid': None},
+        '_info': {'set_tmdbid': None, 'title_en': title,
+                  'original_title': imdb_gql.get('original_title', ''),
+                  'year': gql_info.get('premiered', '')},
     }
 
 def search_for_movie(title, year, handle, settings):
@@ -273,82 +276,54 @@ def get_details(input_uniqueids, handle, settings, fail_silently=False):
     _need_popcornmeter = (_default_rating == 'Popcornmeter' or
                           settings.getSettingBool('alsopopcornmeter'))
     _need_meta = (_default_rating == 'MetaCritic' or settings.getSettingBool('alsometa'))
+    if not _need_meta:
+        # the IMDb fallback brings the MetaCritic score with its details
+        details['ratings'].pop('metacritic', None)
     _outline_source = settings.getSettingString('outlinesource')
     _plot_source = settings.getSettingString('plotsource')
     _need_rt_consensus = (_outline_source == 'RottenTomatoes' or _plot_source == 'RottenTomatoes')
-    _need_omdb = (_need_rt or _need_topcritics or _need_popcornmeter or
-                  _need_meta or _need_rt_consensus)
-    _omdb_result = None
-    if _need_omdb:
-        omdb_key = settings.getSettingString('omdbapikey') or settings.getSettingString('omdbapikey_outline')
-        if omdb_key:
-            _omdb_result = get_omdb_details(details['uniqueids'], omdb_key)
-            if _omdb_result and 'error' not in _omdb_result:
-                if _omdb_result.get('ratings'):
-                    if _need_rt and 'rottentomatoes' in _omdb_result['ratings']:
-                        details['ratings']['rottentomatoes'] = _omdb_result['ratings']['rottentomatoes']
-                    if _need_meta and 'metacritic' in _omdb_result['ratings']:
-                        details['ratings']['metacritic'] = _omdb_result['ratings']['metacritic']
-            elif _omdb_result and 'error' in _omdb_result:
-                log('OMDb error: ' + _omdb_result['error'], xbmc.LOGWARNING)
-        else:
-            if _need_rt or _need_topcritics or _need_popcornmeter or _need_meta:
-                log('OMDb API key not set, cannot fetch RT/MetaCritic ratings',
-                    xbmc.LOGWARNING)
 
     _need_rt_page = (_need_rt_consensus or _need_rt or _need_topcritics or _need_popcornmeter)
     _rt_data = None
     if _need_rt_page:
-        rt_url = ''
-        rt_title = ''
-        rt_year = ''
-        if _omdb_result and 'error' not in _omdb_result:
-            omdb_info = _omdb_result.get('info', {})
-            rt_url = omdb_info.get('rt_url', '')
-            rt_title = omdb_info.get('title', '')
-            rt_year = omdb_info.get('year', '')
-        if rt_url or (rt_title and rt_year):
-            log('Scraping RT page: {}'.format(rt_url or 'no tomatoURL from OMDb, searching RT'),
+        _rt_info = details['_info']
+        log('Searching Rotten Tomatoes for "{}" ({})'.format(
+            _rt_info.get('title_en'), _rt_info.get('year')), xbmc.LOGINFO)
+        _rt_data = get_rt_data(_rt_info.get('title_en'), _rt_info.get('original_title'),
+                               _rt_info.get('year'), details['info'].get('director', []),
+                               [actor['name'] for actor in details.get('cast', [])])
+        if _need_rt and _rt_data.get('tomatometer') is not None:
+            details['ratings']['rottentomatoes'] = {
+                'rating': float(_rt_data['tomatometer']) / 10.0,
+                'votes': _rt_data.get('reviewcount') or 0,
+            }
+            log('Set Tomatometer to {}% ({} reviews) from RT page'.format(
+                _rt_data['tomatometer'], _rt_data.get('reviewcount') or 0),
                 xbmc.LOGINFO)
-            _rt_data = get_rt_data(rt_url, rt_title, rt_year)
+        elif _need_rt:
+            log('Tomatometer requested but not found on RT page', xbmc.LOGWARNING)
 
-            if _need_rt and _rt_data and _rt_data.get('tomatometer') is not None:
-                if 'rottentomatoes' not in details['ratings']:
-                    details['ratings']['rottentomatoes'] = {'rating': 0.0, 'votes': 0}
-                details['ratings']['rottentomatoes']['rating'] = \
-                    float(_rt_data['tomatometer']) / 10.0
-                if _rt_data.get('reviewcount'):
-                    details['ratings']['rottentomatoes']['votes'] = _rt_data['reviewcount']
-                log('Updated Tomatometer to {}% ({} reviews) from RT page'.format(
-                    _rt_data['tomatometer'], _rt_data.get('reviewcount') or 0),
-                    xbmc.LOGINFO)
-            elif _need_rt and _rt_data and _rt_data.get('reviewcount'):
-                if 'rottentomatoes' in details['ratings']:
-                    details['ratings']['rottentomatoes']['votes'] = _rt_data['reviewcount']
-                    log('Updated RT votes to {} (score from OMDb retained)'.format(
-                        _rt_data['reviewcount']), xbmc.LOGINFO)
+        if _need_topcritics and _rt_data.get('topcriticsscore') is not None:
+            details['ratings']['rottentomatoes_topcritics'] = {
+                'rating': float(_rt_data['topcriticsscore']) / 10.0,
+                'votes': _rt_data.get('topcriticscount') or 0,
+            }
+            log('Set Top Critics to {}% ({} reviews) from RT page'.format(
+                _rt_data['topcriticsscore'], _rt_data.get('topcriticscount') or 0),
+                xbmc.LOGINFO)
+        elif _need_topcritics:
+            log('Top Critics requested but not found on RT page', xbmc.LOGWARNING)
 
-            if _need_topcritics and _rt_data and _rt_data.get('topcriticsscore') is not None:
-                details['ratings']['rottentomatoes_topcritics'] = {
-                    'rating': float(_rt_data['topcriticsscore']) / 10.0,
-                    'votes': _rt_data.get('topcriticscount') or 0,
-                }
-                log('Set Top Critics to {}% ({} reviews) from RT page'.format(
-                    _rt_data['topcriticsscore'], _rt_data.get('topcriticscount') or 0),
-                    xbmc.LOGINFO)
-            elif _need_topcritics:
-                log('Top Critics requested but not found on RT page', xbmc.LOGWARNING)
-
-            if _need_popcornmeter and _rt_data and _rt_data.get('audiencescore') is not None:
-                details['ratings']['rottentomatoes_audience'] = {
-                    'rating': float(_rt_data['audiencescore']) / 10.0,
-                    'votes': _rt_data.get('audiencecount') or 0,
-                }
-                log('Set Popcornmeter to {}% ({} ratings) from RT page'.format(
-                    _rt_data['audiencescore'], _rt_data.get('audiencecount') or 0),
-                    xbmc.LOGINFO)
-            elif _need_popcornmeter:
-                log('Popcornmeter requested but not found on RT page', xbmc.LOGWARNING)
+        if _need_popcornmeter and _rt_data.get('audiencescore') is not None:
+            details['ratings']['rottentomatoes_audience'] = {
+                'rating': float(_rt_data['audiencescore']) / 10.0,
+                'votes': _rt_data.get('audiencecount') or 0,
+            }
+            log('Set Popcornmeter to {}% ({} ratings) from RT page'.format(
+                _rt_data['audiencescore'], _rt_data.get('audiencecount') or 0),
+                xbmc.LOGINFO)
+        elif _need_popcornmeter:
+            log('Popcornmeter requested but not found on RT page', xbmc.LOGWARNING)
 
     if is_fanarttv_configured(settings):
         fanarttv_info = get_fanarttv_artwork(
@@ -375,7 +350,7 @@ def get_details(input_uniqueids, handle, settings, fail_silently=False):
         _imdb_top250 = settings.getSettingBool('imdbtop250')
         _needs_imdb_graphql = (_imdb_plot or _imdb_tagline or _imdb_outline or
                                _imdb_credits or _imdb_cert or _imdb_genres or
-                               _imdb_top250)
+                               _imdb_top250 or _need_meta)
 
         imdb_gql = None
         if _needs_imdb_graphql:
@@ -410,6 +385,9 @@ def get_details(input_uniqueids, handle, settings, fail_silently=False):
                         details['info']['genre'] = localized_genres
                 if _imdb_top250 and gql_info.get('top250'):
                     details['info']['top250'] = gql_info['top250']
+                # absent for many movies, like top250, so not listed as missing below
+                if _need_meta and imdb_gql.get('ratings', {}).get('metacritic'):
+                    details['ratings']['metacritic'] = imdb_gql['ratings']['metacritic']
                 _missing = [name for name, wanted, value in (
                     ('plot', _imdb_plot, gql_info.get('plot')),
                     ('tagline', _imdb_tagline, gql_info.get('tagline')),
@@ -431,6 +409,7 @@ def get_details(input_uniqueids, handle, settings, fail_silently=False):
                     ('certification', _imdb_cert),
                     ('genre', _imdb_genres),
                     ('top250', _imdb_top250),
+                    ('metacritic', _need_meta),
                 ) if wanted]
                 log('IMDb GraphQL request failed: {}. None of the fields configured '
                     'to use IMDb could be scraped ({}); they keep their TMDb value '
@@ -442,16 +421,7 @@ def get_details(input_uniqueids, handle, settings, fail_silently=False):
                     xbmc.LOGWARNING)
 
     if _need_rt_consensus:
-        consensus = ''
-        if _rt_data:
-            consensus = _rt_data.get('consensus', '')
-        if not consensus and _omdb_result and 'error' not in _omdb_result:
-            omdb_info = _omdb_result.get('info', {})
-            consensus = omdb_info.get('rt_consensus', '')
-            if not consensus:
-                consensus = omdb_info.get('outline', '')
-                if consensus:
-                    log('Using OMDb short plot as RT consensus fallback', xbmc.LOGINFO)
+        consensus = _rt_data.get('consensus', '') if _rt_data else ''
         if consensus:
             if _outline_source == 'RottenTomatoes':
                 details['info']['plotoutline'] = consensus

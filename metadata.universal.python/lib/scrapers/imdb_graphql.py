@@ -92,6 +92,9 @@ query GetMovieDetails($id: ID!) {
       voteCount
       topRanking { rank }
     }
+    metacritic {
+      metascore { score reviewCount }
+    }
     titleGenres {
       genres {
         genre {
@@ -381,6 +384,19 @@ def get_details(uniqueids, include_spoilers=False):
                 'votes': int(ratings_data.get('voteCount', 0))
             }
         }
+
+    # MetaCritic score (0-100) and its review count
+    metascore = (title_data.get('metacritic') or {}).get('metascore') or {}
+    if metascore.get('score') is not None:
+        result.setdefault('ratings', {})['metacritic'] = {
+            'rating': float(metascore['score']) / 10.0,
+            'votes': int(metascore.get('reviewCount') or 0)
+        }
+
+    # Original title, for the Rotten Tomatoes search in the IMDb fallback mode
+    original_text = (title_data.get('originalTitleText') or {}).get('text', '')
+    if original_text:
+        result['original_title'] = original_text
 
     # Cast with photos
     cast_edges = (title_data.get('credits') or {}).get('edges', [])
