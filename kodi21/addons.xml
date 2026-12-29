@@ -2,7 +2,7 @@
 <addons>
   <addon id="metadata.universal.python"
          name="Universal Movie Scraper (Python)"
-         version="0.3.0"
+         version="0.4.0"
          provider-name="rmrector, Olympia / Team Kodi">
     <requires>
       <import addon="xbmc.python" version="3.0.0"/>
@@ -25,7 +25,7 @@
       <summary lang="hu_HU">A legrugalmasabb film scraper Kodihoz — több forrás, mezőnkénti vezérlés.</summary>
       <description lang="en_US">Universal Movie Scraper is the most configurable movie metadata provider for Kodi. It combines data from multiple sources and lets you choose, field by field, where each piece of information comes from.
   
-  Supported sources: TMDb (search, title, plot, tagline, genres, cast, studio, country, certifications, artwork, trailers, movie sets), IMDb non-commercial datasets (ratings, votes, genres), OMDb API (Rotten Tomatoes and MetaCritic scores, plot outline), Rotten Tomatoes (Critics' Consensus), fanart.tv (clearlogo, clearart, banner, landscape, discart, keyart — for movies and sets), and Trakt (ratings).
+  Supported sources: TMDb (search, title, plot, tagline, genres, cast, studio, country, certifications, artwork, trailers, movie sets), IMDb non-commercial datasets (ratings, votes, genres), IMDb (MetaCritic score), Rotten Tomatoes (Tomatometer, Top Critics, Popcornmeter, Critics' Consensus), fanart.tv (clearlogo, clearart, banner, landscape, discart, keyart — for movies and sets), and Trakt (ratings).
   
   Key features:
   - Per-field source selection: pick the best source for each metadata field
@@ -39,7 +39,7 @@
   With special thanks to rmrector, whose metadata.themoviedb.org.python scraper provided the solid foundation upon which Universal Movie Scraper's extended multi-source capabilities were built.</description>
       <description lang="en_GB">Universal Movie Scraper is the most configurable movie metadata provider for Kodi. It combines data from multiple sources and lets you choose, field by field, where each piece of information comes from.
   
-  Supported sources: TMDb (search, title, plot, tagline, genres, cast, studio, country, certifications, artwork, trailers, movie sets), IMDb non-commercial datasets (ratings, votes, genres), OMDb API (Rotten Tomatoes and MetaCritic scores, plot outline), Rotten Tomatoes (Critics' Consensus), fanart.tv (clearlogo, clearart, banner, landscape, discart, keyart — for movies and sets), and Trakt (ratings).
+  Supported sources: TMDb (search, title, plot, tagline, genres, cast, studio, country, certifications, artwork, trailers, movie sets), IMDb non-commercial datasets (ratings, votes, genres), IMDb (MetaCritic score), Rotten Tomatoes (Tomatometer, Top Critics, Popcornmeter, Critics' Consensus), fanart.tv (clearlogo, clearart, banner, landscape, discart, keyart — for movies and sets), and Trakt (ratings).
   
   Key features:
   - Per-field source selection: pick the best source for each metadata field
@@ -53,7 +53,7 @@
   With special thanks to rmrector, whose metadata.themoviedb.org.python scraper provided the solid foundation upon which Universal Movie Scraper's extended multi-source capabilities were built.</description>
       <description lang="hu_HU">A Universal Movie Scraper a legrugalmasabb film metaadat szolgáltató Kodihoz. Több forrásból gyűjt adatokat, és mezőnként kiválasztható, hogy melyik forrásból származzon az adott információ.
   
-  Támogatott források: TMDb (keresés, cím, leírás, szlogen, műfajok, szereplők, stúdió, ország, korhatár, képek, előzetesek, filmsorozatok), IMDb nem kereskedelmi adatkészletek (értékelések, szavazatok, műfajok), OMDb API (Rotten Tomatoes és MetaCritic pontszámok, rövid leírás), Rotten Tomatoes (Critics' Consensus), fanart.tv (clearlogo, clearart, banner, landscape, discart, keyart — filmekhez és sorozatokhoz), és Trakt (értékelések).
+  Támogatott források: TMDb (keresés, cím, leírás, szlogen, műfajok, szereplők, stúdió, ország, korhatár, képek, előzetesek, filmsorozatok), IMDb nem kereskedelmi adatkészletek (értékelések, szavazatok, műfajok), IMDb (MetaCritic pontszám), Rotten Tomatoes (Tomatometer, Top Critics, Popcornmeter, Critics' Consensus), fanart.tv (clearlogo, clearart, banner, landscape, discart, keyart — filmekhez és sorozatokhoz), és Trakt (értékelések).
   
   Főbb funkciók:
   - Mezőnkénti forrásválasztás: válaszd ki a legjobb forrást minden egyes metaadat mezőhöz
