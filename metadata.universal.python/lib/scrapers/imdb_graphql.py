@@ -19,8 +19,7 @@
 # certifications, and other data.
 
 """
-Fetches movie data from IMDb's public GraphQL API (graphql.imdb.com).
-This endpoint is used by IMDb's own website and is not blocked by their WAF.
+Fetches movie data from IMDb's GraphQL API (api.graphql.imdb.com).
 """
 
 import json
@@ -220,6 +219,35 @@ def _graphql_request(query, variables, operation_name=None, extra_headers=None):
     return error if error is not None else result
 
 
+def _get_names(edges):
+    """The names of the people in the edges of a credits connection, without empty ones."""
+    names = [(((edge.get('node') or {}).get('name') or {}).get('nameText') or {}).get('text')
+             for edge in edges]
+    return [name for name in names if name]
+
+
+def _require_texts(values):
+    """Raise TypeError when a value is not text. It has to fail here, where scraper.py keeps the
+    movie without this source, and not later when the value reaches Kodi."""
+    for value in values:
+        if not isinstance(value, str):
+            raise TypeError('IMDb sent {!r} instead of a text'.format(value))
+
+
+def _require_text_fields(result):
+    """_require_texts() for every text in the result of get_details()."""
+    info = result.get('info', {})
+    texts = [info[key] for key in ('title', 'premiered', 'poster_url', 'outline', 'plot', 'tagline',
+                                   'mpaa') if key in info]
+    texts += info.get('genres', []) + info.get('countries', [])
+    texts += result.get('certifications', {}).values()
+    texts += result.get('directors', []) + result.get('writers', [])
+    texts += [actor[key] for actor in result.get('cast', []) for key in ('name', 'role', 'thumbnail')]
+    if 'original_title' in result:
+        texts.append(result['original_title'])
+    _require_texts(texts)
+
+
 def get_details(uniqueids, include_spoilers=False):
     """Fetch movie details from IMDb GraphQL API.
 
@@ -334,10 +362,10 @@ def get_details(uniqueids, include_spoilers=False):
 
     # Tagline
     taglines_edges = (title_data.get('taglines') or {}).get('edges', [])
-    if taglines_edges:
-        first_tagline = taglines_edges[0].get('node', {}).get('text', '')
-        if first_tagline:
-            info['tagline'] = first_tagline
+    first_tagline = next((edge['node']['text'] for edge in taglines_edges
+                          if (edge.get('node') or {}).get('text')), '')
+    if first_tagline:
+        info['tagline'] = first_tagline
 
     # Genres
     # Title.titleGenres -> genres[] -> genre { text }. There is no plain
@@ -356,7 +384,7 @@ def get_details(uniqueids, include_spoilers=False):
     ratings_summary = title_data.get('ratingsSummary') or {}
     top_ranking = ratings_summary.get('topRanking') or {}
     rank = top_ranking.get('rank')
-    if rank and rank <= 250:
+    if isinstance(rank, int) and 1 <= rank <= 250:
         info['top250'] = rank
 
     if info:
@@ -367,7 +395,7 @@ def get_details(uniqueids, include_spoilers=False):
     if certs_edges:
         certifications = {}
         for edge in certs_edges:
-            node = edge.get('node', {})
+            node = edge.get('node') or {}
             country = (node.get('country') or {}).get('id', '')
             rating = node.get('rating', '')
             if country and rating:
@@ -403,13 +431,13 @@ def get_details(uniqueids, include_spoilers=False):
     if cast_edges:
         cast = []
         for i, edge in enumerate(cast_edges):
-            node = edge.get('node', {})
-            name_data = node.get('name', {})
+            node = edge.get('node') or {}
+            name_data = node.get('name') or {}
             name = (name_data.get('nameText') or {}).get('text', '')
             if not name:
                 continue
-            characters = node.get('characters', [])
-            role = characters[0].get('name', '') if characters else ''
+            characters = node.get('characters')
+            role = (characters[0] or {}).get('name') or '' if characters else ''
             thumbnail = ''
             primary_image = name_data.get('primaryImage')
             if primary_image and primary_image.get('url'):
@@ -426,21 +454,14 @@ def get_details(uniqueids, include_spoilers=False):
     # Directors
     dir_edges = (title_data.get('directors') or {}).get('edges', [])
     if dir_edges:
-        result['directors'] = [
-            (e.get('node', {}).get('name', {}).get('nameText', {}) or {}).get('text', '')
-            for e in dir_edges
-        ]
-        result['directors'] = [d for d in result['directors'] if d]
+        result['directors'] = _get_names(dir_edges)
 
     # Writers
     wr_edges = (title_data.get('writers') or {}).get('edges', [])
     if wr_edges:
-        result['writers'] = [
-            (e.get('node', {}).get('name', {}).get('nameText', {}) or {}).get('text', '')
-            for e in wr_edges
-        ]
-        result['writers'] = [w for w in result['writers'] if w]
+        result['writers'] = _get_names(wr_edges)
 
+    _require_text_fields(result)
     return result
 
 
@@ -484,5 +505,7 @@ def get_genres(uniqueids, language):
         return []
 
     genres_data = (title_data.get('titleGenres') or {}).get('genres', [])
-    return [g['genre']['text'] for g in genres_data
-            if (g.get('genre') or {}).get('text')]
+    genres = [g['genre']['text'] for g in genres_data
+              if (g.get('genre') or {}).get('text')]
+    _require_texts(genres)
+    return genres

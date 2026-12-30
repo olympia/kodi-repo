@@ -71,22 +71,20 @@ def _maybe_decompress(data, content_encoding):
     cached gzipped responses are sometimes served even to clients that did
     not send Accept-Encoding: gzip.
 
+    A body that is gzip but not marked so is recognised by its magic number; one marked
+    gzip without the magic number is not compressed. Raises ValueError for a damaged body,
+    which fetch() treats like any other reply it cannot read.
+
     Reference: https://www.themoviedb.org/talk/6a0cf9a5dd8f54b8836a3750
     """
     if not isinstance(data, (bytes, bytearray)):
         return data
-    is_gzip_header = content_encoding == 'gzip'
-    is_deflate_header = content_encoding == 'deflate'
-    is_gzip_magic = len(data) >= 2 and bytes(data[:2]) == b'\x1f\x8b'
-    if is_gzip_header or is_gzip_magic:
+    if bytes(data[:2]) == b'\x1f\x8b':
         try:
             return gzip.GzipFile(fileobj=io.BytesIO(bytes(data))).read()
-        except (IOError, OSError, EOFError) as e:
-            if xbmc:
-                xbmc.log('[metadata.universal.python] gzip decompress failed: {}'.format(e),
-                         xbmc.LOGWARNING)
-            return data
-    if is_deflate_header:
+        except (OSError, EOFError, zlib.error) as e:
+            raise ValueError('gzip decompress failed: {}'.format(e)) from e
+    if content_encoding == 'deflate':
         try:
             return zlib.decompress(data)
         except zlib.error:
@@ -94,10 +92,7 @@ def _maybe_decompress(data, content_encoding):
             try:
                 return zlib.decompress(data, -zlib.MAX_WBITS)
             except zlib.error as e:
-                if xbmc:
-                    xbmc.log('[metadata.universal.python] deflate decompress failed: {}'.format(e),
-                             xbmc.LOGWARNING)
-                return data
+                raise ValueError('deflate decompress failed: {}'.format(e)) from e
     return data
 
 
@@ -177,7 +172,7 @@ def fetch(req, parse=None, timeout=None, context=None):
                 getattr(e, 'reason', None) or e)}
             retry = True
         except ValueError as e:
-            # a body that is not JSON, such as a proxy's error page
+            # a body that is not JSON, such as a proxy's error page, or damaged compression
             error = {'error': 'the remote site sent a reply that could not be read\nReason: {}'.format(e)}
             retry = True
         _log_failure(req.full_url, error['error'], attempt, retry)

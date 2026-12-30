@@ -1,3 +1,5 @@
+import xbmc
+
 def configure_scraped_details(details, settings):
     details = _configure_rating_prefix(details, settings)
     details = _configure_keeporiginaltitle(details, settings)
@@ -127,7 +129,10 @@ def _configure_default_rating(details, settings):
     }
     default_rating = source_to_key.get(default_source, 'themoviedb')
     if default_rating not in details['ratings']:
+        missing = default_rating
         default_rating = list(details['ratings'].keys())[0] if details['ratings'] else None
+        xbmc.log('[metadata.universal.python]: No {} rating for this movie, default rating: {}'.format(
+            missing, default_rating or 'none'), xbmc.LOGINFO)
     for rating_type in details['ratings'].keys():
         details['ratings'][rating_type]['default'] = rating_type == default_rating
     return details

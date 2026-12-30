@@ -1,6 +1,7 @@
 import json
 import os
 import sys
+import traceback
 import xbmc
 import xbmcaddon
 import xbmcgui
@@ -57,6 +58,15 @@ def _refresh_imdb_ratings():
         for dialog in dialogs:
             dialog.close()
 
+def _from_source(name, function, *args, **kwargs):
+    """Call a source that adds to the details, or return None when it fails on a reply it did not
+    expect. Logged with the traceback; the source's fields stay empty and the movie is kept."""
+    try:
+        return function(*args, **kwargs)
+    except Exception:  # pylint: disable=broad-except
+        log('{} failed, its fields stay empty\n{}'.format(name, traceback.format_exc()), xbmc.LOGERROR)
+        return None
+
 def get_tmdb_scraper(settings):
     language = settings.getSettingString('language')
     certcountry = settings.getSettingString('tmdbcertcountry')
@@ -82,7 +92,8 @@ def get_tmdb_scraper(settings):
 
 def _build_imdb_fallback_details(imdb_id, include_spoilers=False):
     log('TMDb lookup failed, attempting IMDb fallback for {}'.format(imdb_id), xbmc.LOGINFO)
-    imdb_gql = get_imdb_graphql_details({'imdb': imdb_id}, include_spoilers=include_spoilers)
+    imdb_gql = _from_source('IMDb GraphQL', get_imdb_graphql_details, {'imdb': imdb_id},
+                            include_spoilers=include_spoilers)
     if not imdb_gql or 'error' in imdb_gql:
         log('IMDb fallback failed: {}'.format(
             imdb_gql.get('error', 'no data') if imdb_gql else 'no response'), xbmc.LOGWARNING)
@@ -213,7 +224,7 @@ def get_details(input_uniqueids, handle, settings, fail_silently=False):
     _need_imdb_rating = (_default_rating == 'IMDb' or settings.getSettingBool('alsoimdb'))
     _remove_old_imdb_databases()
     if _need_imdb_rating:
-        _refresh_imdb_ratings()
+        _from_source('IMDb ratings update', _refresh_imdb_ratings)
 
     details = get_tmdb_scraper(settings).get_details(input_uniqueids)
     _imdb_fallback = False
@@ -239,7 +250,8 @@ def get_details(input_uniqueids, handle, settings, fail_silently=False):
                 if (details['info'].get('genre') and
                         settings.getSettingString('genressource') == 'IMDb'):
                     _fb_genre_lang = settings.getSettingString('imdbgenreslanguage')
-                    _fb_genres = get_imdb_genres(details['uniqueids'], _fb_genre_lang)
+                    _fb_genres = _from_source('IMDb genres', get_imdb_genres,
+                                              details['uniqueids'], _fb_genre_lang)
                     if _fb_genres:
                         details['info']['genre'] = _fb_genres
         if not details:
@@ -254,20 +266,22 @@ def get_details(input_uniqueids, handle, settings, fail_silently=False):
 
     details = configure_tmdb_artwork(details, settings)
 
-    _default_rating = settings.getSettingString('mratingsource')
-
-    if _default_rating == 'IMDb' or settings.getSettingBool('alsoimdb'):
+    if _need_imdb_rating:
         # None when IMDb has no rating, or no ratings are stored yet: the field stays empty
-        imdb_rating = imdbratings.get_rating(get_imdb_id(details['uniqueids']))
+        imdb_rating = _from_source('IMDb ratings', imdbratings.get_rating,
+                                   get_imdb_id(details['uniqueids']))
         if imdb_rating:
             details = combine_scraped_details_info_and_ratings(
                 details, {'ratings': {'imdb': {'rating': imdb_rating[0], 'votes': imdb_rating[1]}}})
+    else:
+        # the IMDb fallback brings the IMDb rating with its details
+        details['ratings'].pop('imdb', None)
 
     if _default_rating != 'themoviedb.org' and not settings.getSettingBool('alsotmdb'):
         details['ratings'].pop('themoviedb', None)
 
     if _default_rating == 'Trakt' or settings.getSettingBool('alsotrakt'):
-        traktinfo = get_trakt_ratinginfo(details['uniqueids'])
+        traktinfo = _from_source('Trakt', get_trakt_ratinginfo, details['uniqueids'])
         details = combine_scraped_details_info_and_ratings(details, traktinfo)
 
     _need_rt = (_default_rating == 'Rotten Tomatoes' or settings.getSettingBool('alsorotten'))
@@ -289,9 +303,10 @@ def get_details(input_uniqueids, handle, settings, fail_silently=False):
         _rt_info = details['_info']
         log('Searching Rotten Tomatoes for "{}" ({})'.format(
             _rt_info.get('title_en'), _rt_info.get('year')), xbmc.LOGINFO)
-        _rt_data = get_rt_data(_rt_info.get('title_en'), _rt_info.get('original_title'),
-                               _rt_info.get('year'), details['info'].get('director', []),
-                               [actor['name'] for actor in details.get('cast', [])])
+        _rt_data = _from_source('Rotten Tomatoes', get_rt_data,
+                                _rt_info.get('title_en'), _rt_info.get('original_title'),
+                                _rt_info.get('year'), details['info'].get('director', []),
+                                [actor['name'] for actor in details.get('cast', [])]) or {}
         if _need_rt and _rt_data.get('tomatometer') is not None:
             details['ratings']['rottentomatoes'] = {
                 'rating': float(_rt_data['tomatometer']) / 10.0,
@@ -326,7 +341,8 @@ def get_details(input_uniqueids, handle, settings, fail_silently=False):
             log('Popcornmeter requested but not found on RT page', xbmc.LOGWARNING)
 
     if is_fanarttv_configured(settings):
-        fanarttv_info = get_fanarttv_artwork(
+        fanarttv_info = _from_source(
+            'fanart.tv', get_fanarttv_artwork,
             details['uniqueids'],
             settings.getSettingString('fanarttv_clientkey'),
             settings.getSettingString('fanarttvposterlanguage'),
@@ -352,55 +368,15 @@ def get_details(input_uniqueids, handle, settings, fail_silently=False):
                                _imdb_credits or _imdb_cert or _imdb_genres or
                                _imdb_top250 or _need_meta)
 
-        imdb_gql = None
         if _needs_imdb_graphql:
             _include_spoilers = settings.getSettingBool('imdb_plot_include_spoilers')
-            imdb_gql = get_imdb_graphql_details(details['uniqueids'],
-                                                include_spoilers=_include_spoilers)
-            if imdb_gql and 'error' not in imdb_gql:
-                gql_info = imdb_gql.get('info', {})
-                if _imdb_plot and gql_info.get('plot'):
-                    details['info']['plot'] = gql_info['plot']
-                if _imdb_tagline and gql_info.get('tagline'):
-                    details['info']['tagline'] = gql_info['tagline']
-                if _imdb_outline and gql_info.get('outline'):
-                    details['info']['plotoutline'] = gql_info['outline']
-                if _imdb_credits and imdb_gql.get('cast'):
-                    details['cast'] = imdb_gql['cast']
-                if _imdb_credits and imdb_gql.get('directors'):
-                    details['info']['director'] = imdb_gql['directors']
-                if _imdb_credits and imdb_gql.get('writers'):
-                    details['info']['credits'] = imdb_gql['writers']
-                if _imdb_cert and imdb_gql.get('certifications'):
-                    cert_country = settings.getSettingString('tmdbcertcountry').upper()
-                    cert_value = imdb_gql['certifications'].get(cert_country, '')
-                    if cert_value:
-                        details['info']['mpaa'] = cert_value
-                if _imdb_genres and gql_info.get('genres'):
-                    details['info']['genre'] = gql_info['genres']
-                    _imdb_genre_lang = settings.getSettingString('imdbgenreslanguage')
-                    localized_genres = get_imdb_genres(details['uniqueids'],
-                                                       _imdb_genre_lang)
-                    if localized_genres:
-                        details['info']['genre'] = localized_genres
-                if _imdb_top250 and gql_info.get('top250'):
-                    details['info']['top250'] = gql_info['top250']
-                # absent for many movies, like top250, so not listed as missing below
-                if _need_meta and imdb_gql.get('ratings', {}).get('metacritic'):
-                    details['ratings']['metacritic'] = imdb_gql['ratings']['metacritic']
-                _missing = [name for name, wanted, value in (
-                    ('plot', _imdb_plot, gql_info.get('plot')),
-                    ('tagline', _imdb_tagline, gql_info.get('tagline')),
-                    ('outline', _imdb_outline, gql_info.get('outline')),
-                    ('credits/cast', _imdb_credits, imdb_gql.get('cast')),
-                    ('certification', _imdb_cert, imdb_gql.get('certifications')),
-                    ('genre', _imdb_genres, gql_info.get('genres')),
-                ) if wanted and not value]  # top250 is absent for most movies, not an issue
-                if _missing:
-                    log('IMDb GraphQL returned no data for the following requested '
-                        'fields: {}. They keep their TMDb value or stay empty.'
-                        .format(', '.join(_missing)), xbmc.LOGWARNING)
-            elif imdb_gql and 'error' in imdb_gql:
+            imdb_gql = _from_source('IMDb GraphQL', get_imdb_graphql_details,
+                                    details['uniqueids'], include_spoilers=_include_spoilers)
+            if not imdb_gql:
+                log('IMDb GraphQL returned no data (no IMDb ID for this movie?); '
+                    'fields configured to use IMDb stay empty.', xbmc.LOGWARNING)
+                imdb_gql = {}
+            elif 'error' in imdb_gql:
                 _requested = [name for name, wanted in (
                     ('plot', _imdb_plot),
                     ('tagline', _imdb_tagline),
@@ -411,23 +387,66 @@ def get_details(input_uniqueids, handle, settings, fail_silently=False):
                     ('top250', _imdb_top250),
                     ('metacritic', _need_meta),
                 ) if wanted]
-                log('IMDb GraphQL request failed: {}. None of the fields configured '
-                    'to use IMDb could be scraped ({}); they keep their TMDb value '
-                    'or stay empty.'.format(imdb_gql['error'], ', '.join(_requested)),
+                log('IMDb GraphQL request failed: {}. The fields configured to use '
+                    'IMDb stay empty ({}).'.format(imdb_gql['error'], ', '.join(_requested)),
                     xbmc.LOGERROR)
-            else:
-                log('IMDb GraphQL returned no response (no IMDb ID for this movie?); '
-                    'fields configured to use IMDb keep their TMDb value or stay empty.',
-                    xbmc.LOGWARNING)
+                imdb_gql = {}
+
+            # A field configured to use IMDb gets IMDb's value or stays empty, it never
+            # keeps the one from TMDb
+            gql_info = imdb_gql.get('info', {})
+            cert_value = ''
+            if _imdb_plot:
+                details['info']['plot'] = gql_info.get('plot', '')
+            if _imdb_tagline:
+                details['info']['tagline'] = gql_info.get('tagline', '')
+            if _imdb_outline:
+                details['info']['plotoutline'] = gql_info.get('outline', '')
+            if _imdb_credits:
+                details['cast'] = imdb_gql.get('cast', [])
+                details['info']['director'] = imdb_gql.get('directors', [])
+                details['info']['credits'] = imdb_gql.get('writers', [])
+            if _imdb_cert:
+                cert_country = settings.getSettingString('tmdbcertcountry').upper()
+                cert_value = imdb_gql.get('certifications', {}).get(cert_country, '')
+                details['info']['mpaa'] = cert_value
+            if _imdb_genres:
+                details['info']['genre'] = gql_info.get('genres', [])
+                if details['info']['genre']:
+                    localized_genres = _from_source(
+                        'IMDb genres', get_imdb_genres, details['uniqueids'],
+                        settings.getSettingString('imdbgenreslanguage'))
+                    if localized_genres:
+                        details['info']['genre'] = localized_genres
+            if _imdb_top250 and gql_info.get('top250'):
+                details['info']['top250'] = gql_info['top250']
+            if _need_meta and imdb_gql.get('ratings', {}).get('metacritic'):
+                details['ratings']['metacritic'] = imdb_gql['ratings']['metacritic']
+            if imdb_gql:
+                _missing = [name for name, wanted, value in (
+                    ('plot', _imdb_plot, gql_info.get('plot')),
+                    ('tagline', _imdb_tagline, gql_info.get('tagline')),
+                    ('outline', _imdb_outline, gql_info.get('outline')),
+                    ('credits/cast', _imdb_credits, imdb_gql.get('cast')),
+                    ('certification', _imdb_cert, cert_value),
+                    ('genre', _imdb_genres, gql_info.get('genres')),
+                ) if wanted and not value]  # top250 and metacritic are absent for many movies
+                if _missing:
+                    log('IMDb GraphQL returned no data for the following requested '
+                        'fields: {}. They stay empty.'.format(', '.join(_missing)),
+                        xbmc.LOGWARNING)
 
     if _need_rt_consensus:
-        consensus = _rt_data.get('consensus', '') if _rt_data else ''
-        if consensus:
-            if _outline_source == 'RottenTomatoes':
-                details['info']['plotoutline'] = consensus
-            if _plot_source == 'RottenTomatoes':
-                details['info']['plot'] = consensus
+        # Empty without a consensus: the field never keeps the text of another source
+        consensus = _rt_data.get('consensus', '')
+        if _outline_source == 'RottenTomatoes':
+            details['info']['plotoutline'] = consensus
+        if _plot_source == 'RottenTomatoes':
+            details['info']['plot'] = consensus
 
+    if _outline_source == 'None':
+        # the IMDb fallback brings the outline with its details
+        details['info'].pop('plotoutline', None)
     if settings.getSettingString('taglinesource') == 'None':
         details['info']['tagline'] = ''
 
@@ -437,7 +456,8 @@ def get_details(input_uniqueids, handle, settings, fail_silently=False):
     infotag = listitem.getVideoInfoTag()
     set_info(infotag, details['info'])
     infotag.setCast(build_cast(details['cast']))
-    infotag.setUniqueIDs(details['uniqueids'], 'tmdb')
+    # the IMDb fallback has no TMDb ID
+    infotag.setUniqueIDs(details['uniqueids'], 'tmdb' if 'tmdb' in details['uniqueids'] else 'imdb')
     infotag.setRatings(build_ratings(details['ratings']), find_defaultrating(details['ratings']))
     IMAGE_LIMIT = settings.getSettingInt('maxartwork')
     add_artworks(listitem, details['available_art'], IMAGE_LIMIT)

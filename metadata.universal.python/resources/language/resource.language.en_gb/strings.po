@@ -134,6 +134,10 @@ msgctxt "#30051"
 msgid "IMDb only provides translated genre names for its own supported languages. Any other language falls back to English."
 msgstr ""
 
+msgctxt "#30052"
+msgid "Tag whitelist"
+msgstr ""
+
 msgctxt "#30060"
 msgid "Max artwork per type"
 msgstr ""

@@ -1,0 +1,52 @@
+0.4.1 (2026-12-30)
+- Failing source no longer loses movie
+- Better sequel matching on Rotten Tomatoes
+- Fields only use the chosen source
+- Tag whitelist now works
+- Fixes for movies missing from TMDb
+
+0.4.0 (2026-12-30)
+- OMDb key no longer needed
+- Rotten Tomatoes found by direct search
+- MetaCritic score now from IMDb
+- MetaCritic review count added
+
+0.3.0 (2026-12-30)
+- Requires Kodi 21 or later
+- IMDb ratings shared with other addons
+- Better search results for exact titles
+- Fixed searching titles like Plan A
+- Automatic retry after network errors
+
+0.2.2 (2026-12-29)
+- Rotten Tomatoes ratings for more movies
+- Fixed dead Rotten Tomatoes links
+
+0.2.1 (2026-12-04)
+- Fixed missing Rotten Tomatoes ratings
+- Fixed Top Critics and Popcornmeter ratings
+
+0.2.0 (2026-09-13)
+- IMDb genres in other languages
+
+0.1.1 (2026-09-13)
+- Fixed missing IMDb data
+
+0.1.0 (2026-05-20)
+- Fixed random TMDb errors
+
+0.0.9 (2026-05-01)
+- Added Top Critics and Popcornmeter ratings
+
+0.0.8 (2026-05-01)
+- Option to turn off TMDb clearlogo
+- Option for multiple countries
+- Fixed IMDb Top 250 position
+
+0.0.7 (2026-04-23)
+- Longer plots from IMDb
+- Option for IMDb plot spoilers
+- Novel and story writers added
+
+0.0.6 (2026-04-14)
+- First release

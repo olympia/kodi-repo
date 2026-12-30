@@ -46,6 +46,11 @@ SSL_CIPHERS = ('@SECLEVEL=2:ECDH+AESGCM:ECDH+CHACHA20:ECDH+AES:DHE+AES:'
 RT_SEARCH_URL = 'https://www.rottentomatoes.com/search?search={}'
 # Cast members a search result named otherwise must share with the movie
 MIN_CAST_OVERLAP = 2
+# Words before a part number, and the numbers titles write without digits
+PART_MARKERS = ('part', 'vol', 'volume', 'chapter')
+PART_NUMBERS = {form: number for number, forms in enumerate((
+    ('i', 'one'), ('ii', 'two'), ('iii', 'three'), ('iv', 'four'), ('v', 'five'), ('vi', 'six'),
+    ('vii', 'seven'), ('viii', 'eight'), ('ix', 'nine'), ('x', 'ten')), 1) for form in forms}
 
 # Patterns to find Critics' Consensus on RT page
 CONSENSUS_PATTERNS = [
@@ -72,8 +77,9 @@ def get_rt_data(title, original_title, year, directors, cast):
     RT score variants from it.
 
     title is the English title, original_title the original one (searched when the English
-    title finds nothing), year the release date or year. cast (actor names) decides between
-    search results; directors must share a name with the page's directors when both are known.
+    title finds no page that can be used), year the release date or year. cast (actor names)
+    decides between search results; directors must share a name with the page's directors when
+    both are known.
 
     Returns dict with keys:
         consensus, tomatometer, reviewcount,
@@ -88,18 +94,11 @@ def get_rt_data(title, original_title, year, directors, cast):
     if not title or want_year is None:
         _log('No title or year to search RT with', xbmc.LOGWARNING if xbmc else None)
         return result
-    rt_url = _search_rt_url(title, original_title, want_year, cast)
-    if not rt_url:
-        return result
-    html = _fetch_page(rt_url)
+    html, movie = _find_movie_page(title, original_title, want_year, directors, cast)
     if html is None:
         return result
-    if not _directors_match(html, directors):
-        _log('RT page {} lists other directors than {}, not used'.format(
-            rt_url, ', '.join(directors)), xbmc.LOGWARNING if xbmc else None)
-        return result
 
-    tomatometer, reviewcount = _parse_jsonld_ratings(html)
+    tomatometer, reviewcount = _parse_jsonld_ratings(movie)
     result['tomatometer'] = tomatometer
     result['reviewcount'] = reviewcount
     if tomatometer is not None:
@@ -122,7 +121,7 @@ def get_rt_data(title, original_title, year, directors, cast):
         _log('Found Top Critics: {}% ({} reviews)'.format(topcriticsscore, topcriticscount),
              xbmc.LOGINFO if xbmc else None)
 
-    consensus = _find_consensus(html)
+    consensus = _find_consensus(html, movie)
     result['consensus'] = consensus
 
     return result
@@ -164,16 +163,19 @@ def _parse_year(value):
     return int(m.group(1)) if m else None
 
 
-def _directors_match(html, directors):
-    """True when the page's JSON-LD directors and directors share a name, or when either list
-    is empty and there is nothing to compare."""
-    page = {_normalize(name) for name in _parse_jsonld_directors(html)} - {''}
+def _directors_match(movie, directors):
+    """True when the directors in the movie's JSON-LD and directors share a name, or when either
+    list is empty and there is nothing to compare."""
+    people = movie.get('director') or []
+    if isinstance(people, dict):
+        people = [people]
+    page = {_normalize(person.get('name', '')) for person in people if isinstance(person, dict)} - {''}
     wanted = {_normalize(name) for name in directors or []} - {''}
     return not page or not wanted or bool(page & wanted)
 
 
-def _parse_jsonld_directors(html):
-    """The director names in the JSON-LD of an RT page."""
+def _parse_jsonld_movie(html):
+    """The JSON-LD object of the movie on an RT page, or None on a page without one."""
     ld_matches = re.findall(
         r'<script\s+type="application/ld\+json"[^>]*>(.*?)</script>',
         html, re.DOTALL)
@@ -182,32 +184,81 @@ def _parse_jsonld_directors(html):
             data = json.loads(ld_text)
         except (json.JSONDecodeError, ValueError):
             continue
-        if isinstance(data, dict) and data.get('name'):
-            people = data.get('director') or []
-            if isinstance(people, dict):
-                people = [people]
-            return [person.get('name', '') for person in people if isinstance(person, dict)]
-    return []
+        if isinstance(data, dict) and data.get('@type') == 'Movie':
+            return data
+    return None
 
 
-def _search_rt_url(title, original_title, year, cast):
-    """Find the RT movie page by search: with the English title first, then the original one."""
-    url = _search_once(title, year, cast)
-    if not url and original_title and _normalize_title(original_title) != _normalize_title(title):
-        url = _search_once(original_title, year, cast)
-    if not url:
-        _log('No RT search result matches "{}" ({})'.format(title, year),
-             xbmc.LOGWARNING if xbmc else None)
-    return url
+def _find_movie_page(title, original_title, year, directors, cast):
+    """The HTML of the movie's RT page and its JSON-LD object, or None for both. Searches with the English title first, and with
+    the original one when that gives no page, or one that cannot be read, has no movie data or
+    lists other directors."""
+    queries = [title]
+    if original_title and _normalize_title(original_title) != _normalize_title(title):
+        queries.append(original_title)
+    tried = set()
+    for query in queries:
+        url = _search_once(query, queries, year, cast)
+        if not url or url in tried:
+            continue
+        tried.add(url)
+        html = _fetch_page(url)
+        if html is None:
+            continue
+        movie = _parse_jsonld_movie(html)
+        if movie is None:
+            _log('RT page {} has no movie data, not used'.format(url), xbmc.LOGWARNING if xbmc else None)
+            continue
+        if _directors_match(movie, directors):
+            return html, movie
+        _log('RT page {} lists other directors than {}, not used'.format(
+            url, ', '.join(directors)), xbmc.LOGWARNING if xbmc else None)
+    _log('No RT page found for "{}" ({})'.format(title, year), xbmc.LOGWARNING if xbmc else None)
+    return None, None
 
 
-def _search_once(query, year, cast):
-    """One RT search, movie results only, within a year of the movie.
+def _part_numbers(title):
+    """The part numbers in a title: the one after "Part", "Vol.", "Volume" or "Chapter", and the
+    one at the end without such a word, as in "Saw III". None for each that is missing."""
+    words = re.findall(r'\w+', re.sub(r'\s*\(\d{4}\)\s*$', '', unescape(title or '').casefold()))
+    marked = next((_to_number(number) for marker, number in zip(words, words[1:])
+                   if marker in PART_MARKERS and _to_number(number) is not None), None)
+    last = None
+    # "one" or a single letter at the end is more often a word than a number
+    if words and (words[-1].isdecimal() or words[-1] in ('ii', 'iii', 'iv', 'vi', 'vii', 'viii', 'ix')) \
+            and not (len(words) > 1 and words[-2] in PART_MARKERS):
+        last = _to_number(words[-1])
+    return marked, last
+
+
+def _to_number(word):
+    """A part number written as 2, II or two, or None. Longer numbers are years and the like."""
+    if word.isdecimal():
+        return int(word) if len(word) <= 2 else None
+    return PART_NUMBERS.get(word)
+
+
+def _is_other_part(name, titles):
+    """True when name carries a part number, and the movie's titles carry only others of the same
+    kind. The kinds are not compared: "Mesrine: Public Enemy #1" is "Mesrine: Part II - Public
+    Enemy 1" on RT."""
+    known = [_part_numbers(title) for title in titles]
+    for kind, number in enumerate(_part_numbers(name)):
+        numbers = {part[kind] for part in known} - {None}
+        if number is not None and numbers and number not in numbers:
+            return True
+    return False
+
+
+def _search_once(query, titles, year, cast):
+    """One RT search, movie results only, within a year of the movie. titles are all the titles
+    known for the movie, query is one of them.
 
     A result named as the query wins; among several, the one with the most cast members in
     common, and none when they share no cast member. Without such a result, one that shares at
     least MIN_CAST_OVERLAP cast members: RT names some movies by their US title, such as
-    "Harry Potter and the Sorcerer's Stone".
+    "Harry Potter and the Sorcerer's Stone". That one must not be another part by its number,
+    since the parts of a series share their cast. RT's own order decides between equal results.
     """
     html = _fetch_page(RT_SEARCH_URL.format(quote(query)))
     if html is None:
@@ -232,10 +283,13 @@ def _search_once(query, year, cast):
         row_cast = {_normalize(name) for name in unescape(cast_m.group(1)).split(',')} \
             if cast_m else set()
         entry = (len(want_cast & row_cast), int(year_m.group(1)) == year, url_m.group(1))
-        (named if _normalize_title(name_m.group(1)) == want_title else others).append(entry)
+        if _normalize_title(name_m.group(1)) == want_title:
+            named.append(entry)
+        elif not _is_other_part(name_m.group(1), titles):
+            others.append(entry)
 
     if named:
-        named.sort(reverse=True)
+        named.sort(key=lambda entry: entry[:2], reverse=True)
         if len(named) == 1 or named[0][0]:
             _log('Found RT page by search: {}'.format(named[0][2]), xbmc.LOGINFO if xbmc else None)
             return named[0][2]
@@ -244,13 +298,13 @@ def _search_once(query, year, cast):
         return ''
     others = [entry for entry in others if entry[0] >= MIN_CAST_OVERLAP]
     if others:
-        others.sort(reverse=True)
+        others.sort(key=lambda entry: entry[:2], reverse=True)
         _log('Found RT page by year and cast: {}'.format(others[0][2]), xbmc.LOGINFO if xbmc else None)
         return others[0][2]
     return ''
 
 
-def _find_consensus(html):
+def _find_consensus(html, movie):
     for i, pattern in enumerate(CONSENSUS_PATTERNS):
         match = pattern.search(html)
         if match:
@@ -261,7 +315,7 @@ def _find_consensus(html):
                      xbmc.LOGINFO if xbmc else None)
                 return text
 
-    consensus = _parse_jsonld_consensus(html)
+    consensus = _parse_jsonld_consensus(movie)
     if consensus:
         _log('Found consensus in JSON-LD: "{}"'.format(consensus[:100]),
              xbmc.LOGINFO if xbmc else None)
@@ -358,57 +412,31 @@ def _parse_audience_count(html, scorecard=None):
     return None
 
 
-def _parse_jsonld_ratings(html):
-    """Extract Tomatometer (All Critics) score and review count from JSON-LD aggregateRating."""
+def _parse_jsonld_ratings(movie):
+    """The Tomatometer (All Critics) score and review count in the movie's JSON-LD."""
+    rating = movie.get('aggregateRating')
+    if not isinstance(rating, dict):
+        return None, None
     try:
-        ld_matches = re.findall(
-            r'<script\s+type="application/ld\+json"[^>]*>(.*?)</script>',
-            html, re.DOTALL)
-        for ld_text in ld_matches:
-            try:
-                data = json.loads(ld_text)
-                if not isinstance(data, dict):
-                    continue
-                agg = data.get('aggregateRating')
-                if not agg or not isinstance(agg, dict):
-                    continue
-                score = agg.get('ratingValue')
-                count = agg.get('reviewCount') or agg.get('ratingCount')
-                if score is not None:
-                    try:
-                        return int(score), int(count) if count else None
-                    except (ValueError, TypeError):
-                        pass
-            except (json.JSONDecodeError, ValueError):
-                continue
-    except Exception:
-        pass
-    return None, None
+        score = int(rating.get('ratingValue'))
+    except (ValueError, TypeError):
+        return None, None
+    if not 0 <= score <= 100:
+        return None, None
+    try:
+        count = int(rating.get('reviewCount') or rating.get('ratingCount'))
+    except (ValueError, TypeError):
+        count = None
+    return score, count
 
 
-def _parse_jsonld_consensus(html):
-    """Try to extract consensus from JSON-LD structured data on RT page."""
-    try:
-        ld_matches = re.findall(
-            r'<script\s+type="application/ld\+json"[^>]*>(.*?)</script>',
-            html, re.DOTALL)
-        for ld_text in ld_matches:
-            try:
-                data = json.loads(ld_text.replace('\n', ''))
-                if isinstance(data, dict):
-                    for key in ('criticsConsensus', 'reviewBody'):
-                        val = data.get(key)
-                        if val and not val.startswith('Discover reviews'):
-                            return _clean_html(str(val).strip())
-                    review = data.get('review', {})
-                    if isinstance(review, dict) and review.get('reviewBody'):
-                        body = review['reviewBody']
-                        if not body.startswith('Discover reviews'):
-                            return _clean_html(body.strip())
-            except (json.JSONDecodeError, ValueError):
-                continue
-    except Exception:
-        pass
+def _parse_jsonld_consensus(movie):
+    """The Critics' Consensus in the movie's JSON-LD, or an empty text."""
+    review = movie.get('review')
+    for text in (movie.get('criticsConsensus'), movie.get('reviewBody'),
+                 review.get('reviewBody') if isinstance(review, dict) else None):
+        if isinstance(text, str) and text and not text.startswith('Discover reviews'):
+            return _clean_html(text)
     return ''
 
 

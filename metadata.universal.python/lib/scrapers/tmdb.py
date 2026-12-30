@@ -113,7 +113,10 @@ class TMDBMovieScraper(object):
 
         # don't specify language to get English text for fallback
         movie_fallback = _get_movie(media_id)
-        movie['images'] = movie_fallback['images']
+        if not movie_fallback or movie_fallback.get('error'):
+            # Go on with the first reply: no English texts, and only the images TMDb sent with it
+            movie_fallback = {}
+        movie['images'] = _merge_images(movie, movie_fallback)
 
         # Extra API calls for per-field languages that differ from main language
         extra_lang_movies = {}
@@ -137,8 +140,12 @@ class TMDBMovieScraper(object):
         if self.fetch_sets and movie['belongs_to_collection']:
             collection = _get_moviecollection(movie['belongs_to_collection'].get('id'), self.set_language)
             collection_fallback = _get_moviecollection(movie['belongs_to_collection'].get('id'))
-            if collection and collection_fallback and 'images' in collection_fallback:
-                collection['images'] = collection_fallback['images']
+            if not collection or collection.get('error'):
+                collection = None  # no set, rather than one without a name
+            if not collection_fallback or collection_fallback.get('error'):
+                collection_fallback = {}
+            if collection:
+                collection['images'] = _merge_images(collection, collection_fallback)
 
         # Trailer: use trailer_language with fallback chain
         trailer = self._fetch_trailer_for_language(media_id, movie, movie_fallback)
@@ -227,8 +234,7 @@ class TMDBMovieScraper(object):
         ]
         available_art = _parse_artwork(movie, collection, self.urls, self.artwork_language)
 
-        _info = {'set_tmdbid': movie['belongs_to_collection'].get('id')
-            if self.fetch_sets and movie['belongs_to_collection'] else None,
+        _info = {'set_tmdbid': movie['belongs_to_collection'].get('id') if collection else None,
             # for the Rotten Tomatoes search
             'title_en': movie_fallback.get('title') or movie['title'],
             'original_title': movie.get('original_title', ''),
@@ -279,6 +285,14 @@ def _get_moviecollection(collection_id, language=None):
         return None
     details = 'images'
     return tmdbapi.get_collection(collection_id, language=language, append_to_response=details)
+
+def _merge_images(localized, fallback):
+    """The images of the fallback reply, which has every language, or for a type missing from it
+    those of the localized one."""
+    images = localized.get('images') or {}
+    all_images = fallback.get('images') or {}
+    return {arttype: all_images.get(arttype) or images.get(arttype) or []
+            for arttype in ('posters', 'backdrops', 'logos')}
 
 def _parse_artwork(movie, collection, urlbases, language):
     if language:
