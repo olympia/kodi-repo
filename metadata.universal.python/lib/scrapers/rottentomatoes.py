@@ -16,7 +16,6 @@ Scrapes the Critics' Consensus text and rating data from a Rotten Tomatoes movie
 
 import json
 import re
-import ssl
 import unicodedata
 
 from html import unescape
@@ -35,7 +34,7 @@ HEADERS = {
                   '(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
     'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
     'Accept-Language': 'en-US,en;q=0.5',
-    'Accept-Encoding': 'identity',
+    'Accept-Encoding': 'gzip',
 }
 
 # RT sits behind Akamai, which rejects the TLS handshake of Python < 3.10 (legacy default
@@ -134,20 +133,13 @@ def _fetch_page(url):
     for k, v in HEADERS.items():
         req.add_header(k, v)
 
-    try:
-        context = ssl.create_default_context()
-        context.set_ciphers(SSL_CIPHERS)
-        context.minimum_version = ssl.TLSVersion.TLSv1_2
-    except (ssl.SSLError, ValueError) as e:
-        _log('Cannot set up TLS for RT: {}'.format(e), xbmc.LOGWARNING if xbmc else None)
-        return None
     # 15 s timeout, one retry after a failure that may pass; fetch() logs the failures
-    html, error = api_utils.fetch(req, timeout=15, context=context)
+    html, error = api_utils.SESSION.fetch(req, ciphers=SSL_CIPHERS)
     return html if error is None else None
 
 
 def _normalize(text):
-    """Lowercase, without accents, punctuation and spaces, for comparing titles and names."""
+    """Lowercase, without accents, punctuation and spaces, for comparing."""
     text = unicodedata.normalize('NFKD', unescape(text or ''))
     text = ''.join(c for c in text if not unicodedata.combining(c))
     return re.sub(r'[\W_]+', '', text.casefold())
@@ -156,6 +148,12 @@ def _normalize(text):
 def _normalize_title(title):
     """_normalize() of a title without a trailing "(YYYY)", which RT adds to some names."""
     return _normalize(re.sub(r'\s*\(\d{4}\)\s*$', '', unescape(title or '').strip()))
+
+
+def _name_key(name):
+    """A person's name for comparing: the letters of _normalize() in alphabetical order. The word
+    order and the hyphens do not count, since RT has "Kar-Wai Wong" for "Wong Kar-wai"."""
+    return ''.join(sorted(_normalize(name)))
 
 
 def _parse_year(value):
@@ -169,8 +167,8 @@ def _directors_match(movie, directors):
     people = movie.get('director') or []
     if isinstance(people, dict):
         people = [people]
-    page = {_normalize(person.get('name', '')) for person in people if isinstance(person, dict)} - {''}
-    wanted = {_normalize(name) for name in directors or []} - {''}
+    page = {_name_key(person.get('name', '')) for person in people if isinstance(person, dict)} - {''}
+    wanted = {_name_key(name) for name in directors or []} - {''}
     return not page or not wanted or bool(page & wanted)
 
 
@@ -269,7 +267,7 @@ def _search_once(query, titles, year, cast):
     if not section:
         return ''
     want_title = _normalize_title(query)
-    want_cast = {_normalize(name) for name in cast or []} - {''}
+    want_cast = {_name_key(name) for name in cast or []} - {''}
     named, others = [], []
     for attrs, body in re.findall(
             r'<search-page-media-row\b([^>]*)>(.*?)</search-page-media-row>',
@@ -280,7 +278,7 @@ def _search_once(query, titles, year, cast):
         if not (url_m and name_m and year_m) or abs(int(year_m.group(1)) - year) > 1:
             continue
         cast_m = re.search(r'\bcast="([^"]*)"', attrs)
-        row_cast = {_normalize(name) for name in unescape(cast_m.group(1)).split(',')} \
+        row_cast = {_name_key(name) for name in unescape(cast_m.group(1)).split(',')} \
             if cast_m else set()
         entry = (len(want_cast & row_cast), int(year_m.group(1)) == year, url_m.group(1))
         if _normalize_title(name_m.group(1)) == want_title:

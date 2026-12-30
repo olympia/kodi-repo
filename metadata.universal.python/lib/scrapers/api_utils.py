@@ -17,13 +17,18 @@
 
 """Functions to interact with various web site APIs."""
 
+import copy
 import gzip
 import http.client
 import io
 import json
 import re
+import select
+import ssl
 import time
 import zlib
+
+from collections import OrderedDict
 
 try:
     import xbmc
@@ -32,23 +37,22 @@ except ModuleNotFoundError:
     xbmc = None
 
 # from pprint import pformat
-from urllib.request import Request, urlopen
+from urllib.request import Request, getproxies, proxy_bypass, urlopen
 from urllib.error import HTTPError
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from typing import Text, Optional, Union, List, Dict, Any  # pylint: disable=unused-import
 InfoType = Dict[Text, Any]  # pylint: disable=invalid-name
-
-HEADERS = {}
 
 TIMEOUT = 15  # seconds, for connecting and for each read
 RETRY_PAUSE = 1.0  # seconds before the one retry
 MAX_RETRY_AFTER = 30  # the longest Retry-After honoured, in seconds
+KEEP_CONNECTION = 60  # seconds a connection may be idle and still be used again
+KEEP_ANSWER = 15 * 60  # seconds an answer is kept for later movies
+KEEP_ANSWERS = 32  # how many answers are kept
+# How a kept connection that the server has closed meanwhile shows when it is used
+_CLOSED = (http.client.RemoteDisconnected, http.client.BadStatusLine, ConnectionResetError,
+           ConnectionAbortedError, BrokenPipeError, ssl.SSLEOFError, ssl.SSLZeroReturnError)
 _KEY_IN_URL = re.compile(r'(api_?key=)[^&]+', re.IGNORECASE)
-
-
-def set_headers(headers):
-    HEADERS.clear()
-    HEADERS.update(headers)
 
 
 def _get_content_encoding(response):
@@ -111,74 +115,189 @@ def read_response_body(response):
     return decompressed
 
 
-def load_info(url, params=None, default=None, resp_type = 'json'):
-    # type: (Text, Optional[Dict[Text, Union[Text, List[Text]]]]) -> Union[dict, list]
+class Session(object):
+    """The add-on's requests: each tried once more after a failure that may pass, one connection
+    kept open to each site, and answers kept a while for later movies (kept()).
+
+    Kodi runs the add-on's calls one after the other in an interpreter it keeps for them
+    (reuselanguageinvoker), so one instance, SESSION, serves them all. Built after the class of
+    the same name in metadata.themoviedb.org.python 4.0.0.
     """
-    Load info from external api
 
-    :param url: API endpoint URL
-    :param params: URL query params
-    :default: object to return if there is an error
-    :resp_type: what to return to the calling function
-    :return: API response or default on error
-    """
-    if params:
-        url = url + '?' + urlencode(params)
-    if xbmc:
-        xbmc.log('Calling URL "{}"'.format(_mask_keys(url)), xbmc.LOGDEBUG)
-        if HEADERS:
-            # Without the values of the key headers: api-key, client-key, trakt-api-key
-            xbmc.log(str({name: '...' if 'key' in name.lower() else value
-                          for name, value in HEADERS.items()}), xbmc.LOGDEBUG)
-    # Request uncompressed content where supported; we still gunzip defensively
-    # in case the server (e.g. CloudFront) ignores this and ships gzip anyway.
-    request_headers = dict(HEADERS)
-    if 'Accept-Encoding' not in request_headers and 'accept-encoding' not in request_headers:
-        request_headers['Accept-Encoding'] = 'identity'
-    req = Request(url, headers=request_headers)
-    resp, error = fetch(req, json.loads if resp_type.lower() == 'json' else None)
-    if error is None:
-        return resp
-    return default if default is not None else error
+    def __init__(self):
+        self._connections = {}  # (scheme, host, port, ciphers) -> (connection, time of last use)
+        self._ssl_contexts = {}  # ciphers -> context
+        self._proxies = None
+        self._kept = OrderedDict()  # key -> (time, answer)
 
+    def load_info(self, url, params=None, default=None, headers=None):
+        # type: (Text, Optional[Dict[Text, Union[Text, List[Text]]]]) -> Union[dict, list]
+        """
+        Load info from external api
 
-def fetch(req, parse=None, timeout=None, context=None):
-    """Make a request, and try once more after a failure that may pass.
+        :param url: API endpoint URL
+        :param params: URL query params
+        :param default: object to return if there is an error
+        :param headers: the request's headers
+        :return: API response or default on error
+        """
+        headers = dict(headers or {})
+        if params:
+            url = url + '?' + urlencode(params)
+        if xbmc:
+            xbmc.log('Calling URL "{}"'.format(_mask_keys(url)), xbmc.LOGDEBUG)
+            if headers:
+                # Without the values of the key headers: api-key, client-key, trakt-api-key
+                xbmc.log(str({name: '...' if 'key' in name.lower() else value
+                              for name, value in headers.items()}), xbmc.LOGDEBUG)
+        resp, error = self.fetch(Request(url, headers=headers), json.loads)
+        if error is None:
+            return resp
+        return default if default is not None else error
 
-    :param req: the urllib Request
-    :param parse: optional callable applied to the body, such as json.loads
-    :param timeout: seconds allowed for connecting and for each read (default TIMEOUT)
-    :param context: optional ssl.SSLContext for an HTTPS request
-    :return: (result, None), or (None, error dict) when the request failed. The error dict
-        has 'error', and 'code' when the server answered with an HTTP error status.
-    """
-    timeout = timeout or TIMEOUT
-    for attempt in (1, 2):
-        delay = RETRY_PAUSE
+    def fetch(self, req, parse=None, ciphers=None):
+        """Make a request, and try once more after a failure that may pass.
+
+        :param req: the urllib Request
+        :param parse: optional callable applied to the body, such as json.loads
+        :param ciphers: optional OpenSSL cipher list for a site that refuses Python's default one
+        :return: (result, None), or (None, error dict) when the request failed. The error dict
+            has 'error', and 'code' when the server answered with an HTTP error status.
+        """
+        for attempt in (1, 2):
+            delay = RETRY_PAUSE
+            try:
+                body = self._send(req, ciphers)
+                return (parse(body) if parse else body), None
+            except HTTPError as e:  # before OSError, of which it is a kind
+                error = {'error': 'remote site unable to fulfill the request\nError code: {}'.format(
+                    e.code), 'code': e.code}
+                retry = e.code == 429 or 500 <= e.code <= 599
+                if e.code == 429:
+                    delay = _retry_after(e.headers)
+                e.close()
+            except (OSError, http.client.HTTPException) as e:
+                # no connection, resets, timeouts, and a body cut short
+                error = {'error': 'failed to reach the remote site\nReason: {}'.format(
+                    getattr(e, 'reason', None) or e)}
+                retry = True
+            except ValueError as e:
+                # a body that is not JSON, such as a proxy's error page, or damaged compression
+                error = {'error': 'the remote site sent a reply that could not be read\nReason: {}'.format(e)}
+                retry = True
+            _log_failure(req.full_url, error['error'], attempt, retry)
+            if attempt == 1 and retry and not _stop_requested_during(delay):
+                continue
+            return None, error
+
+    def kept(self, key, load):
+        """load()'s answer, or the one it gave for the same key within KEEP_ANSWER: for what
+        several movies ask for, such as their set. A failure is not kept, but a 404 is: there is
+        nothing there."""
+        now = time.monotonic()
+        entry = self._kept.get(key)
+        if entry and now - entry[0] < KEEP_ANSWER:
+            return copy.deepcopy(entry[1])
+        answer = load()
+        if 'error' not in answer or answer.get('code') == 404:
+            self._kept[key] = (now, copy.deepcopy(answer))
+            self._kept.move_to_end(key)
+            while len(self._kept) > KEEP_ANSWERS:
+                self._kept.popitem(last=False)
+        return answer
+
+    def _send(self, req, ciphers):
+        """The body of a request's answer, on a connection kept open to its site. An error status
+        raises HTTPError, as urlopen() does."""
+        parts = urlsplit(req.full_url)
+        if self._is_proxied(parts.scheme, parts.hostname):
+            return self._urlopen(req, ciphers)
+        key = (parts.scheme, parts.hostname, parts.port, ciphers)
+        target = (parts.path or '/') + ('?' + parts.query if parts.query else '')
+        headers = {name.title(): value for name, value in req.header_items()}  # as urlopen() does
+        for conn in (self._take_connection(key), None):
+            reused = conn is not None
+            if not reused:
+                conn = self._connect(*key)
+            keep = False
+            try:
+                conn.request(req.get_method(), target, body=req.data, headers=headers)
+                response = conn.getresponse()
+                if response.status < 300:
+                    body = read_response_body(response)
+                    keep = not response.will_close
+                    return body
+            except _CLOSED:
+                if reused:
+                    # The server closed it while it was kept: sent again on a new connection,
+                    # which is not the request's one retry
+                    continue
+                raise
+            finally:
+                if keep:
+                    self._connections[key] = (conn, time.monotonic())
+                else:
+                    conn.close()
+            if response.status >= 400:
+                raise HTTPError(req.full_url, response.status, response.reason, response.headers,
+                                io.BytesIO())
+            return self._urlopen(req, ciphers)  # follows the redirect
+
+    def _urlopen(self, req, ciphers):
+        with urlopen(req, timeout=TIMEOUT, context=self._ssl_context(ciphers)) as response:
+            return read_response_body(response)
+
+    def _take_connection(self, key):
+        """The connection kept open to a site, or None when there is none that can be used"""
+        conn, last_use = self._connections.pop(key, (None, 0))
+        if conn is None:
+            return None
+        # One idle for long may be gone without a sign, and would only answer with a timeout.
+        # One that is readable while no answer is awaited was closed by the server.
         try:
-            with urlopen(req, timeout=timeout, context=context) as response:
-                body = read_response_body(response)
-            return (parse(body) if parse else body), None
-        except HTTPError as e:  # before OSError, of which it is a kind
-            error = {'error': 'remote site unable to fulfill the request\nError code: {}'.format(
-                e.code), 'code': e.code}
-            retry = e.code == 429 or 500 <= e.code <= 599
-            if e.code == 429:
-                delay = _retry_after(e.headers)
-            e.close()
-        except (OSError, http.client.HTTPException) as e:
-            # no connection, resets, timeouts, and a body cut short
-            error = {'error': 'failed to reach the remote site\nReason: {}'.format(
-                getattr(e, 'reason', None) or e)}
-            retry = True
-        except ValueError as e:
-            # a body that is not JSON, such as a proxy's error page, or damaged compression
-            error = {'error': 'the remote site sent a reply that could not be read\nReason: {}'.format(e)}
-            retry = True
-        _log_failure(req.full_url, error['error'], attempt, retry)
-        if attempt == 1 and retry and not _stop_requested_during(delay):
-            continue
-        return None, error
+            usable = (time.monotonic() - last_use < KEEP_CONNECTION and conn.sock is not None
+                      and not select.select([conn.sock], [], [], 0)[0])
+        except (OSError, ValueError):
+            usable = False
+        if usable:
+            return conn
+        conn.close()
+        return None
+
+    def _connect(self, scheme, host, port, ciphers):
+        if scheme == 'https':
+            conn = http.client.HTTPSConnection(host, port, timeout=TIMEOUT,
+                                               context=self._ssl_context(ciphers))
+        else:
+            conn = http.client.HTTPConnection(host, port, timeout=TIMEOUT)
+        try:
+            conn.connect()
+        except BaseException:
+            conn.close()
+            raise
+        return conn
+
+    def _ssl_context(self, ciphers):
+        """The TLS setup, made once for each cipher list, as reading the certificates takes time"""
+        context = self._ssl_contexts.get(ciphers)
+        if context is None:
+            context = ssl.create_default_context()
+            if ciphers:
+                context.set_ciphers(ciphers)
+                context.minimum_version = ssl.TLSVersion.TLSv1_2
+            else:
+                context.set_alpn_protocols(['http/1.1'])  # as urlopen() does
+            self._ssl_contexts[ciphers] = context
+        return context
+
+    def _is_proxied(self, scheme, host):
+        """True when the system has a proxy for the site, which urlopen() goes through"""
+        if self._proxies is None:
+            self._proxies = getproxies()
+        return scheme in self._proxies and not proxy_bypass(host)
+
+
+SESSION = Session()
 
 
 def _mask_keys(url):

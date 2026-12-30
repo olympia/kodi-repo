@@ -1,3 +1,11 @@
+0.5.0 (2026-12-30)
+- Faster scraping with fewer requests
+- Movie set data fetched only once
+- Less data downloaded
+- Fixed Rotten Tomatoes for translated names
+- Fixed Rotten Tomatoes for Chinese directors
+- Foreign names in Latin letters
+
 0.4.1 (2026-12-30)
 - Failing source no longer loses movie
 - Better sequel matching on Rotten Tomatoes

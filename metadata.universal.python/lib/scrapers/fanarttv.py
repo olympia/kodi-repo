@@ -28,15 +28,16 @@ def get_details(uniqueids, clientkey, language, set_tmdbid):
         return {}
 
     movie_data = _get_data(media_id, clientkey)
-    movieset_data = _get_data(set_tmdbid, clientkey) if set_tmdbid else None
-    if not movie_data and not movieset_data:
-        return {}
-
+    movieset_data = None
+    if set_tmdbid:
+        # kept for the other movies of the set
+        movieset_data = api_utils.SESSION.kept(('fanart.tv', set_tmdbid, clientkey),
+                                               lambda: _get_data(set_tmdbid, clientkey))
     movie_art = {}
     movieset_art = {}
-    if movie_data:
+    if 'error' not in movie_data:
         movie_art = _parse_data(movie_data, language)
-    if movieset_data:
+    if movieset_data and 'error' not in movieset_data:
         movieset_art = _parse_data(movieset_data, language)
         movieset_art = {'set.' + key: value for key, value in movieset_art.items()}
 
@@ -54,9 +55,8 @@ def _get_data(media_id, clientkey):
     headers = dict(HEADERS)
     if clientkey:
         headers['client-key'] = clientkey
-    api_utils.set_headers(headers)
     fanarttv_url = API_URL.format(media_id)
-    return api_utils.load_info(fanarttv_url, default={})
+    return api_utils.SESSION.load_info(fanarttv_url, headers=headers)
 
 def _parse_data(data, language, language_fallback='en'):
     result = {}

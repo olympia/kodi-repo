@@ -32,6 +32,7 @@ InfoType = Dict[Text, Any]  # pylint: disable=invalid-name
 HEADERS = (
     ('User-Agent', 'Kodi Movie scraper by Team Kodi'),
     ('Accept', 'application/json'),
+    ('Accept-Encoding', 'gzip'),
 )
 
 TMDB_PARAMS = {'api_key': 'f090bb54758cabf231fb605d3e3e0468'}
@@ -66,8 +67,7 @@ def search_movie(query, year=None, language=None, page=None):
         params['page'] = page
     if year is not None:
         params['year'] = str(year)
-    api_utils.set_headers(dict(HEADERS))
-    return api_utils.load_info(theurl, params=params)
+    return api_utils.SESSION.load_info(theurl, params=params, headers=dict(HEADERS))
 
 
 def find_movie_by_external_id(external_id, language=None):
@@ -83,8 +83,7 @@ def find_movie_by_external_id(external_id, language=None):
     theurl = FIND_URL.format(external_id)
     params = _set_params(None, language)
     params['external_source'] = 'imdb_id'
-    api_utils.set_headers(dict(HEADERS))
-    return api_utils.load_info(theurl, params=params)
+    return api_utils.SESSION.load_info(theurl, params=params, headers=dict(HEADERS))
 
 
 
@@ -100,8 +99,8 @@ def get_movie(mid, language=None, append_to_response=None):
     """
     log('using movie id of %s to get movie details' % mid)
     theurl = MOVIE_URL.format(mid)
-    api_utils.set_headers(dict(HEADERS))
-    return api_utils.load_info(theurl, params=_set_params(append_to_response, language))
+    params = _set_params(append_to_response, language)
+    return api_utils.SESSION.load_info(theurl, params=params, headers=dict(HEADERS))
 
 
 def get_collection(collection_id, language=None, append_to_response=None):
@@ -116,8 +115,8 @@ def get_collection(collection_id, language=None, append_to_response=None):
     """
     log('using collection id of %s to get collection details' % collection_id)
     theurl = COLLECTION_URL.format(collection_id)
-    api_utils.set_headers(dict(HEADERS))
-    return api_utils.load_info(theurl, params=_set_params(append_to_response, language))
+    params = _set_params(append_to_response, language)
+    return api_utils.SESSION.load_info(theurl, params=params, headers=dict(HEADERS))
 
 
 def get_configuration():
@@ -128,8 +127,7 @@ def get_configuration():
     :return: configuration details or error
     """
     log('getting configuration details')
-    api_utils.set_headers(dict(HEADERS))
-    return api_utils.load_info(CONFIG_URL, params=TMDB_PARAMS.copy())
+    return api_utils.SESSION.load_info(CONFIG_URL, params=TMDB_PARAMS.copy(), headers=dict(HEADERS))
 
 
 def _set_params(append_to_response, language):

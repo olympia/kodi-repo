@@ -148,7 +148,9 @@ def _build_imdb_fallback_details(imdb_id, include_spoilers=False):
         'available_art': available_art,
         '_info': {'set_tmdbid': None, 'title_en': title,
                   'original_title': imdb_gql.get('original_title', ''),
-                  'year': gql_info.get('premiered', '')},
+                  'year': gql_info.get('premiered', ''),
+                  'directors': imdb_gql.get('directors', []),
+                  'cast': [actor['name'] for actor in imdb_gql.get('cast', [])]},
     }
 
 def search_for_movie(title, year, handle, settings):
@@ -305,8 +307,8 @@ def get_details(input_uniqueids, handle, settings, fail_silently=False):
             _rt_info.get('title_en'), _rt_info.get('year')), xbmc.LOGINFO)
         _rt_data = _from_source('Rotten Tomatoes', get_rt_data,
                                 _rt_info.get('title_en'), _rt_info.get('original_title'),
-                                _rt_info.get('year'), details['info'].get('director', []),
-                                [actor['name'] for actor in details.get('cast', [])]) or {}
+                                _rt_info.get('year'), _rt_info.get('directors'),
+                                _rt_info.get('cast')) or {}
         if _need_rt and _rt_data.get('tomatometer') is not None:
             details['ratings']['rottentomatoes'] = {
                 'rating': float(_rt_data['tomatometer']) / 10.0,

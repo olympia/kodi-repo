@@ -1,6 +1,13 @@
 import re
+import unicodedata
 from datetime import datetime, timedelta
-from . import tmdbapi
+from . import api_utils, tmdbapi
+
+ENGLISH = 'en-US'  # what TMDb answers in when a request has no language
+MOVIE_PARTS = 'trailers,images,releases,credits,keywords'
+# Languages that are not written in Latin letters, or not always
+OTHER_ALPHABETS = ('ar', 'be', 'bg', 'bn', 'el', 'fa', 'he', 'hi', 'ja', 'ka', 'ko', 'ml', 'ru', 'sr',
+                   'ta', 'th', 'uk', 'zh')
 
 class TMDBMovieScraper(object):
     def __init__(self, url_settings, language, certification_country, search_language="",
@@ -44,7 +51,7 @@ class TMDBMovieScraper(object):
         search_media_id = _parse_media_id(title)
         if search_media_id:
             if search_media_id['type'] == 'tmdb':
-                result = _get_movie(search_media_id['id'], None, True)
+                result = tmdbapi.get_movie(search_media_id['id'])
                 if 'error' in result:
                     return result
                 result = [result]
@@ -107,81 +114,72 @@ class TMDBMovieScraper(object):
         return self._assemble_details(**details)
 
     def _gather_details(self, media_id):
-        movie = _get_movie(media_id, self.language)
+        # A request without a language brings the English (en-US) texts, and the images of every
+        # language: one with a language brings only the images in that language.
+        movie = tmdbapi.get_movie(media_id, append_to_response=MOVIE_PARTS,
+                                  language=None if self.language == ENGLISH else self.language)
         if not movie or movie.get('error'):
             return movie
-
-        # don't specify language to get English text for fallback
-        movie_fallback = _get_movie(media_id)
-        if not movie_fallback or movie_fallback.get('error'):
-            # Go on with the first reply: no English texts, and only the images TMDb sent with it
-            movie_fallback = {}
+        movie_fallback = movie
+        if self.language != ENGLISH:
+            movie_fallback = tmdbapi.get_movie(media_id, append_to_response='trailers,images,credits')
+            if not movie_fallback or movie_fallback.get('error'):
+                # Go on with the first reply: no English texts, and only the images TMDb sent with it
+                movie_fallback = {}
         movie['images'] = _merge_images(movie, movie_fallback)
 
-        # Extra API calls for per-field languages that differ from main language
-        extra_lang_movies = {}
-        extra_languages = set()
-        if self.plot_language != self.language:
-            extra_languages.add(self.plot_language)
-        if self.tagline_language != self.language:
-            extra_languages.add(self.tagline_language)
-        if self.genres_language != self.language:
-            extra_languages.add(self.genres_language)
-        if self.originaltitle_language != 'Original' and self.originaltitle_language != self.language:
-            extra_languages.add(self.originaltitle_language)
-        for lang in extra_languages:
-            resp = tmdbapi.get_movie(media_id, language=lang)
+        # The movie in each language a field is wanted in: those above, and a request for each other
+        localized = {self.language: movie}
+        if movie_fallback:
+            localized[ENGLISH] = movie_fallback
+        wanted = {self.plot_language, self.tagline_language, self.genres_language,
+                  self.originaltitle_language, self.trailer_language} - {'Original'}
+        for lang in sorted(wanted.difference(localized)):
+            resp = tmdbapi.get_movie(media_id, language=lang, append_to_response='trailers'
+                                     if lang == self.trailer_language else None)
             if resp and not resp.get('error'):
-                extra_lang_movies[lang] = resp
+                localized[lang] = resp
 
         # Collection: use set_language (skip if sets are disabled)
         collection = None
         collection_fallback = None
-        if self.fetch_sets and movie['belongs_to_collection']:
-            collection = _get_moviecollection(movie['belongs_to_collection'].get('id'), self.set_language)
-            collection_fallback = _get_moviecollection(movie['belongs_to_collection'].get('id'))
-            if not collection or collection.get('error'):
-                collection = None  # no set, rather than one without a name
-            if not collection_fallback or collection_fallback.get('error'):
-                collection_fallback = {}
-            if collection:
-                collection['images'] = _merge_images(collection, collection_fallback)
+        if self.fetch_sets and movie.get('belongs_to_collection'):
+            collection, collection_fallback = self._get_set(movie['belongs_to_collection'].get('id'))
 
-        # Trailer: use trailer_language with fallback chain
-        trailer = self._fetch_trailer_for_language(media_id, movie, movie_fallback)
+        # Trailer: in trailer_language, falling back to main language then English
+        trailer = None
+        for source in (localized.get(self.trailer_language), movie, movie_fallback):
+            trailer = trailer or _parse_trailer((source or {}).get('trailers') or {})
 
         return {'movie': movie, 'movie_fallback': movie_fallback, 'collection': collection,
-            'collection_fallback': collection_fallback, 'extra_lang_movies': extra_lang_movies,
-            'trailer': trailer}
+            'collection_fallback': collection_fallback, 'localized': localized, 'trailer': trailer}
 
-    def _fetch_trailer_for_language(self, media_id, movie, movie_fallback):
-        """Get trailer with the preferred trailer language, falling back to main language then English."""
-        # If trailer_language matches main language, trailers are already in movie
-        if self.trailer_language == self.language:
-            return _parse_trailer(movie.get('trailers', {}), movie_fallback.get('trailers', {}))
-        # Fetch with trailer language
-        trailer_resp = tmdbapi.get_movie(media_id, language=self.trailer_language,
-                                          append_to_response='trailers')
-        if trailer_resp and not trailer_resp.get('error'):
-            trailer = _parse_trailer(trailer_resp.get('trailers', {}), {})
-            if trailer:
-                return trailer
-        # Fallback to main language
-        trailer = _parse_trailer(movie.get('trailers', {}), {})
-        if trailer:
-            return trailer
-        # Fallback to English
-        return _parse_trailer(movie_fallback.get('trailers', {}), {})
+    def _get_set(self, collection_id):
+        """A movie set in set_language, or None, and in English. As for a movie, the request without
+        a language brings the English texts and the images of every language."""
+        english = _get_moviecollection(collection_id)
+        if self.set_language == ENGLISH:
+            collection = english
+        else:
+            collection = _get_moviecollection(collection_id, self.set_language)
+        if not collection or collection.get('error'):
+            return None, None  # no set, rather than one without a name
+        if not english or english.get('error'):
+            english = {}
+        collection['images'] = _merge_images(collection, english)
+        return collection, english
 
-    def _assemble_details(self, movie, movie_fallback, collection, collection_fallback,
-                          extra_lang_movies=None, trailer=None):
-        if extra_lang_movies is None:
-            extra_lang_movies = {}
+    def _assemble_details(self, movie, movie_fallback, collection, collection_fallback, localized,
+                          trailer):
+        credits = movie.get('credits') or movie.get('casts') or {}
+        credits_en = movie_fallback.get('credits') or credits
+        if self.language.split('-')[0] not in OTHER_ALPHABETS:
+            credits = _with_latin_names(credits, credits_en)
 
         # Pick fields from the per-field language responses, falling back to main, then English
-        plot_movie = extra_lang_movies.get(self.plot_language, movie)
-        tagline_movie = extra_lang_movies.get(self.tagline_language, movie)
-        genres_movie = extra_lang_movies.get(self.genres_language, movie)
+        plot_movie = localized.get(self.plot_language, movie)
+        tagline_movie = localized.get(self.tagline_language, movie)
+        genres_movie = localized.get(self.genres_language, movie)
 
         # Determine originaltitle based on language setting
         if self.originaltitle_language == 'Original':
@@ -189,7 +187,7 @@ class TMDBMovieScraper(object):
         elif self.originaltitle_language == self.language:
             originaltitle = movie['title']
         else:
-            ot_movie = extra_lang_movies.get(self.originaltitle_language)
+            ot_movie = localized.get(self.originaltitle_language)
             originaltitle = ot_movie.get('title', movie['original_title']) if ot_movie else movie['original_title']
 
         info = {
@@ -200,18 +198,17 @@ class TMDBMovieScraper(object):
             'studio': _get_names(movie['production_companies']),
             'genre': _get_names(genres_movie.get('genres', movie.get('genres', []))),
             'country': _get_names(movie['production_countries']),
-            'credits': _get_cast_members(movie['casts'], 'crew', 'Writing', ['Screenplay', 'Writer', 'Author', 'Novel', 'Story', 'Book', 'Original Story']),
-            'director': _get_cast_members(movie['casts'], 'crew', 'Directing', ['Director']),
+            'credits': _get_cast_members(credits, 'crew', 'Writing', ['Screenplay', 'Writer', 'Author', 'Novel', 'Story', 'Book', 'Original Story']),
+            'director': _get_cast_members(credits, 'crew', 'Directing', ['Director']),
             'premiered': movie['release_date'],
-            'tag': _get_names(movie['keywords']['keywords'])
+            'tag': _get_names((movie.get('keywords') or {}).get('keywords'))
         }
 
-        if 'countries' in movie['releases']:
-            certcountry = self.certification_country.upper()
-            for country in movie['releases']['countries']:
-                if country['iso_3166_1'] == certcountry and country['certification']:
-                    info['mpaa'] = country['certification']
-                    break
+        certcountry = self.certification_country.upper()
+        for country in (movie.get('releases') or {}).get('countries', []):
+            if country['iso_3166_1'] == certcountry and country['certification']:
+                info['mpaa'] = country['certification']
+                break
 
         if trailer:
             info['trailer'] = trailer
@@ -230,15 +227,19 @@ class TMDBMovieScraper(object):
                     if actor['profile_path'] else "",
                 'order': actor['order']
             }
-            for actor in movie['casts'].get('cast', [])
+            for actor in credits.get('cast', [])
         ]
         available_art = _parse_artwork(movie, collection, self.urls, self.artwork_language)
 
+        # Names in English for the Rotten Tomatoes search: TMDb translates some of them, such as
+        # Hayao Miyazaki to Mijazaki Hajao in Hungarian
         _info = {'set_tmdbid': movie['belongs_to_collection'].get('id') if collection else None,
             # for the Rotten Tomatoes search
             'title_en': movie_fallback.get('title') or movie['title'],
             'original_title': movie.get('original_title', ''),
-            'year': movie.get('release_date', '')}
+            'year': movie.get('release_date', ''),
+            'directors': _get_cast_members(credits_en, 'crew', 'Directing', ['Director']),
+            'cast': _get_names(credits_en.get('cast'))}
 
         return {'info': info, 'ratings': ratings, 'uniqueids': uniqueids, 'cast': cast,
             'available_art': available_art, '_info': _info}
@@ -274,17 +275,13 @@ def _parse_uniqueids(movie):
         uniqueids['imdb'] = movie['imdb_id']
     return uniqueids
 
-def _get_movie(mid, language=None, search=False):
-    details = None if search else \
-        'trailers,images,releases,casts,keywords' if language is not None else \
-        'trailers,images'
-    return tmdbapi.get_movie(mid, language=language, append_to_response=details)
-
 def _get_moviecollection(collection_id, language=None):
     if not collection_id:
         return None
-    details = 'images'
-    return tmdbapi.get_collection(collection_id, language=language, append_to_response=details)
+    # kept for the other movies of the set
+    return api_utils.SESSION.kept(
+        ('set', collection_id, language),
+        lambda: tmdbapi.get_collection(collection_id, language=language, append_to_response='images'))
 
 def _merge_images(localized, fallback):
     """The images of the fallback reply, which has every language, or for a type missing from it
@@ -389,15 +386,27 @@ def _load_base_urls(url_settings):
     url_settings.setSetting('lastUpdated', str(_get_date_numeric(datetime.now())))
     return fetched
 
-def _parse_trailer(trailers, fallback):
+def _parse_trailer(trailers):
     if trailers.get('youtube'):
         return 'plugin://plugin.video.youtube/play/?video_id='+trailers['youtube'][0]['source']
-    if fallback.get('youtube'):
-        return 'plugin://plugin.video.youtube/play/?video_id='+fallback['youtube'][0]['source']
     return None
 
 def _get_names(items):
     return [item['name'] for item in items] if items else []
+
+def _is_latin(name):
+    return any('LATIN' in unicodedata.name(char, '') for char in name or '')
+
+def _with_latin_names(credits, credits_en):
+    """The credits with the English name of each person who has none in Latin letters: for some
+    people without a name in the language asked for, TMDb sends the original one, such as the
+    Korean one of Park Chan-wook."""
+    names_en = {person.get('id'): person['name'] for part in ('cast', 'crew')
+                for person in credits_en.get(part) or [] if _is_latin(person['name'])}
+    return {part: [person if _is_latin(person['name'])
+                   else dict(person, name=names_en.get(person.get('id'), person['name']))
+                   for person in credits.get(part) or []]
+            for part in ('cast', 'crew')}
 
 def _get_cast_members(casts, casttype, department, jobs):
     result = []

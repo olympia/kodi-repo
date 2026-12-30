@@ -47,7 +47,7 @@ HEADERS = {
     'User-Agent': 'Mozilla/5.0 (Windows NT 6.1; WOW64; rv:47.0) '
                   'Gecko/20100101 Firefox/47.0',
     'Accept': 'application/json',
-    'Accept-Encoding': 'identity',
+    'Accept-Encoding': 'gzip',
 }
 
 # Name of the operation in MOVIE_QUERY, sent as operationName in the payload.
@@ -215,7 +215,7 @@ def _graphql_request(query, variables, operation_name=None, extra_headers=None):
     for k, v in headers.items():
         req.add_header(k, v)
     # 15 s timeout, one retry after a failure that may pass; fetch() logs the failures
-    result, error = api_utils.fetch(req, json.loads, timeout=15)
+    result, error = api_utils.SESSION.fetch(req, json.loads)
     return error if error is not None else result
 
 
