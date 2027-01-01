@@ -1,5 +1,5 @@
 <?xml version='1.0' encoding='utf-8'?>
-<addon id="skin.confluence.olympia" version="1.0.0" name="Confluence Olympia" provider-name="Olympia, Jezz_X, Team Kodi">
+<addon id="skin.confluence.olympia" version="1.1.0" name="Confluence Olympia" provider-name="Olympia, Jezz_X, Team Kodi">
   <requires>
     <import addon="xbmc.gui" version="5.17.0" />
     <import addon="xbmc.python" version="3.0.0" />
@@ -16,7 +16,7 @@
       <icon>resources/icon.png</icon>
       <fanart>resources/fanart.jpg</fanart>
     </assets>
-    <news>1.0.0: First Confluence Olympia release for Kodi 21 Omega.</news>
+    <news>1.1.0: Add optional shutdown menu controls to hide idle shutdown controls, the custom shutdown timer and Exit. Existing menu behavior is preserved by default.</news>
     <summary lang="en_GB">Confluence Olympia for Kodi 21 Omega</summary>
     <summary lang="hu_HU">Confluence Olympia a Kodi 21 Omega rendszerhez</summary>
     <description lang="en_GB">An Olympia customization of Confluence for Kodi 21 Omega. Includes a compact Fanart information panel, IMDb and Rotten Tomatoes ratings, keyart and clearart fallbacks, a large artwork selection grid, configurable library-node submenus and Movies source filtering with movie-set grouping. Installs alongside the original Confluence with separate settings.</description>

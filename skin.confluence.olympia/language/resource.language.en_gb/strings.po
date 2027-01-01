@@ -775,3 +775,19 @@ msgstr ""
 msgctxt "#31964"
 msgid "Profile avatar"
 msgstr ""
+
+msgctxt "#31965"
+msgid "Shutdown menu"
+msgstr ""
+
+msgctxt "#31966"
+msgid "Hide idle shutdown controls"
+msgstr ""
+
+msgctxt "#31967"
+msgid "Hide custom shutdown timer"
+msgstr ""
+
+msgctxt "#31968"
+msgid "Hide Exit"
+msgstr ""

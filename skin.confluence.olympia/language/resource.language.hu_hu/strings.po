@@ -756,3 +756,19 @@ msgstr "Profil neve"
 msgctxt "#31964"
 msgid "Profile avatar"
 msgstr "Profil avatar"
+
+msgctxt "#31965"
+msgid "Shutdown menu"
+msgstr "Kikapcsolási menü"
+
+msgctxt "#31966"
+msgid "Hide idle shutdown controls"
+msgstr "Tétlenségi leállítás kapcsolóinak elrejtése"
+
+msgctxt "#31967"
+msgid "Hide custom shutdown timer"
+msgstr "Egyéni kikapcsolási időzítő elrejtése"
+
+msgctxt "#31968"
+msgid "Hide Exit"
+msgstr "Kilépés elrejtése"

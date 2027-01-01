@@ -1046,6 +1046,55 @@
 						<texturefocus>MenuItemFO.png</texturefocus>
 						<texturenofocus>MenuItemNF.png</texturenofocus>
 					</control>
+					<control type="label" id="1270">
+						<width>1125</width>
+						<height>68</height>
+						<font>font13_title</font>
+						<label>31965</label>
+						<textcolor>blue</textcolor>
+						<shadowcolor>black</shadowcolor>
+						<align>left</align>
+						<aligny>center</aligny>
+					</control>
+					<control type="radiobutton" id="1271">
+						<description>Hide idle shutdown controls</description>
+						<width>1125</width>
+						<height>60</height>
+						<font>font13</font>
+						<textcolor>grey2</textcolor>
+						<focusedcolor>white</focusedcolor>
+						<label>31966</label>
+						<onclick>Skin.ToggleSetting(HideShutdownMenuIdleControls)</onclick>
+						<selected>Skin.HasSetting(HideShutdownMenuIdleControls)</selected>
+						<texturefocus>MenuItemFO.png</texturefocus>
+						<texturenofocus>MenuItemNF.png</texturenofocus>
+					</control>
+					<control type="radiobutton" id="1272">
+						<description>Hide custom shutdown timer</description>
+						<width>1125</width>
+						<height>60</height>
+						<font>font13</font>
+						<textcolor>grey2</textcolor>
+						<focusedcolor>white</focusedcolor>
+						<label>31967</label>
+						<onclick>Skin.ToggleSetting(HideShutdownMenuTimer)</onclick>
+						<selected>Skin.HasSetting(HideShutdownMenuTimer)</selected>
+						<texturefocus>MenuItemFO.png</texturefocus>
+						<texturenofocus>MenuItemNF.png</texturenofocus>
+					</control>
+					<control type="radiobutton" id="1273">
+						<description>Hide Exit</description>
+						<width>1125</width>
+						<height>60</height>
+						<font>font13</font>
+						<textcolor>grey2</textcolor>
+						<focusedcolor>white</focusedcolor>
+						<label>31968</label>
+						<onclick>Skin.ToggleSetting(HideShutdownMenuExit)</onclick>
+						<selected>Skin.HasSetting(HideShutdownMenuExit)</selected>
+						<texturefocus>MenuItemFO.png</texturefocus>
+						<texturenofocus>MenuItemNF.png</texturenofocus>
+					</control>
 				</control>
 				<control type="scrollbar" id="60">
 					<left>1590</left>
