@@ -1,3 +1,8 @@
+Confluence Olympia 1.1.1
+
+- Order the shutdown menu actions as Reboot, Suspend and Power off.
+- Update menu navigation to start with Reboot.
+
 Confluence Olympia 1.1.0
 
 - Add three independent switches under Home window options > Shutdown menu:
